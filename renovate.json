@@ -23,6 +23,13 @@
         "apache-airflow-client"
       ],
       "allowedVersions": "<3"
+    },
+    {
+      "description": "The chart's image.tag is empty so it follows the chart appVersion. A digest pin writes \"@sha256:...\" into the tag, which renders an invalid image reference.",
+      "matchManagers": [
+        "helm-values"
+      ],
+      "pinDigests": false
     }
   ]
 }
