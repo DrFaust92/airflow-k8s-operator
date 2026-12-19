@@ -7,7 +7,7 @@
 # trixie), so the venv is built against the same Debian python3 here. Both
 # stages must stay on the same Debian release.
 # ---------------------------------------------------------------------------
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS build
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 \
