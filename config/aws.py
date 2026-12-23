@@ -34,16 +34,23 @@ def get_token_info(region, env_name, login_path):
 
     Raises:
         RuntimeError: naming the step that failed (the AWS call, the login
-            request or the missing session cookie), chained to the cause.
+            request or the missing session cookie) and, for errors, only
+            their AWS error code or exception type, chained to the cause.
+            The message reaches the resource status and Events, and an AWS
+            error message names the operator's role ARN and account, so the
+            full cause goes to the operator log only.
     """
     try:
         # Initialize MWAA client and request a web login token
         mwaa = boto3.client("mwaa", region_name=region)
         response = mwaa.create_web_login_token(Name=env_name)
     except Exception as e:
+        logger.error(
+            "MWAA CreateWebLoginToken for %r in %s failed: %s", env_name, region, e
+        )
         raise RuntimeError(
             f"MWAA CreateWebLoginToken for environment {env_name!r} in "
-            f"{region} failed: {e}"
+            f"{region} failed: {_error_code(e)}"
         ) from e
     # Extract the web server hostname, login token, and expiration time
     web_server_host_name = response["WebServerHostname"]
@@ -55,7 +62,10 @@ def get_token_info(region, env_name, login_path):
     try:
         response = requests.post(login_url, data={"token": web_token}, timeout=10)
     except requests.RequestException as e:
-        raise RuntimeError(f"MWAA login request to {login_url} failed: {e}") from e
+        logger.error("MWAA login request to %s failed: %s", login_url, e)
+        raise RuntimeError(
+            f"MWAA login request to {login_url} failed: {type(e).__name__}"
+        ) from e
     if response.status_code != 200:
         raise RuntimeError(
             f"MWAA login at {login_url} failed: HTTP {response.status_code}"
@@ -67,6 +77,16 @@ def get_token_info(region, env_name, login_path):
             "'_token' session cookie"
         )
     return (f"https://{web_server_host_name}", session_token, expires_in)
+
+
+def _error_code(exc: Exception) -> str:
+    """The AWS error code of a botocore ClientError, else the exception type."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        code = response.get("Error", {}).get("Code")
+        if code:
+            return code
+    return type(exc).__name__
 
 
 class AWSAuthApiClient(client.ApiClient):
