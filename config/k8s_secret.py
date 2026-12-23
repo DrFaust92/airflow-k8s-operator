@@ -20,43 +20,16 @@ def _get_secret_value(
         The value from the Secret
 
     Raises:
-        ValueError: If the Secret or key is not found
+        ValueError: If the Secret or key is not found. The message names the
+            Secret, key and namespace and keeps only the HTTP status of a
+            Kubernetes API error: the full error carries response headers and
+            body, and this message lands in the resource status and Events.
     """
-    try:
-        # Ensure we have a usable logger (tests may pass `None`)
-        if logger is None:
-            logger = logging.getLogger(__name__)
-
-        # Use the Kubernetes API to fetch the secret
-        v1 = client.CoreV1Api()
-        secret = v1.read_namespaced_secret(secret_name, namespace)
-        logger.info(f"Fetched Secret {secret_name} from namespace {namespace}")
-
-        # Get the value from the secret data
-        if secret.data and secret_key in secret.data:
-            # Secret data is base64 encoded, need to decode
-            import base64
-
-            value = base64.b64decode(secret.data[secret_key]).decode("utf-8")
-            logger.info(
-                f"Successfully fetched value from Secret {secret_name}/{secret_key}"
-            )
-            return value
-        else:
-            error_msg = f"Key '{secret_key}' not found in Secret '{secret_name}' in namespace '{namespace}'"
-            logger.error(error_msg)
-            raise ValueError(error_msg)
-
-    except client.exceptions.ApiException as e:
-        error_msg = (
-            f"Failed to fetch Secret '{secret_name}' from namespace '{namespace}': {e}"
-        )
-        logger.error(error_msg)
-        raise ValueError(error_msg)
-    except Exception as e:
-        error_msg = f"Error retrieving secret: {e}"
-        logger.error(error_msg)
-        raise ValueError(error_msg)
+    value, _ = get_secret_value_with_version(secret_name, secret_key, namespace)
+    (logger or logging.getLogger(__name__)).debug(
+        f"Read key {secret_key!r} of Secret {namespace}/{secret_name}"
+    )
+    return value
 
 
 def resolve_value(value_spec: dict | Mapping, namespace: str, logger=None) -> str:

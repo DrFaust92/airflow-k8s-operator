@@ -9,6 +9,7 @@ on:
       - uv.lock
       - main.py
       - "resources/**"
+      - "config/**"
       - .github/workflows/image-build.yaml
 
 permissions:

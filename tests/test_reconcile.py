@@ -196,3 +196,42 @@ def test_forbidden_is_retryable_and_marks_error():
         with track("unittest", "create", logger, patch=patch):
             raise ForbiddenException(status=403, reason="Forbidden")
     assert patch.status["phase"] == "Error"
+
+
+def test_validation_errors_reach_status_without_input():
+    # Airflow 3 (FastAPI) 422: keep loc and msg so the user knows what to fix,
+    # never input, which echoes the submitted value.
+    resp = SimpleNamespace(
+        status=422,
+        reason="Unprocessable Entity",
+        data=(
+            b'{"detail": [{"type": "missing", "loc": ["body", "conn_type"],'
+            b' "msg": "Field required", "input": {"password": "s3cr3t"}}]}'
+        ),
+        getheaders=lambda: {"Set-Cookie": "session=abc"},
+    )
+    patch = _patch()
+    with pytest.raises(kopf.PermanentError) as err:
+        with track("unittest", "create", logger, patch=patch):
+            raise ApiException(http_resp=resp)
+    assert patch.status["message"] == (
+        "create failed: HTTP 422 Unprocessable Entity: body.conn_type: Field required"
+    )
+    for leaked in ("s3cr3t", "session=abc"):
+        assert leaked not in patch.status["message"]
+        assert leaked not in str(err.value)
+
+
+def test_airflow2_string_detail_not_in_status():
+    # Airflow 2 validation messages quote the rejected value.
+    resp = SimpleNamespace(
+        status=400,
+        reason="Bad Request",
+        data=b'{"detail": "\'s3cr3t\' is not of type \'integer\'", "status": 400}',
+        getheaders=lambda: {},
+    )
+    patch = _patch()
+    with pytest.raises(kopf.PermanentError):
+        with track("unittest", "create", logger, patch=patch):
+            raise ApiException(http_resp=resp)
+    assert patch.status["message"] == "create failed: HTTP 400 Bad Request"

@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from kubernetes.client.exceptions import ApiException
 
 from config.k8s_secret import _get_secret_value, resolve_value
 
@@ -77,6 +78,10 @@ def test__get_secret_value_api_exception():
     with patch("config.k8s_secret.client.CoreV1Api") as mock_api:
         mock_instance = MagicMock()
         mock_api.return_value = mock_instance
-        mock_instance.read_namespaced_secret.side_effect = Exception("API error")
-        with pytest.raises(ValueError):
+        mock_instance.read_namespaced_secret.side_effect = ApiException(
+            status=403, reason="Forbidden"
+        )
+        with pytest.raises(ValueError) as exc:
             _get_secret_value("my-secret", "my-key", "default")
+        # Only the status line; the full ApiException carries headers and body.
+        assert str(exc.value).endswith("HTTP 403")

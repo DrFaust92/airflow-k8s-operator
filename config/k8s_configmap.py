@@ -40,7 +40,7 @@ def get_config_map_value(
     except client.exceptions.ApiException as e:
         error_msg = (
             f"Failed to fetch ConfigMap '{config_map_name}' from namespace "
-            f"'{namespace}': {e}"
+            f"'{namespace}': HTTP {e.status}"
         )
         logger.error(error_msg)
         raise ValueError(error_msg)

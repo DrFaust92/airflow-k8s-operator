@@ -30,50 +30,43 @@ def get_token_info(region, env_name, login_path):
         login_path: Path to the login endpoint.
 
     Returns:
-        Tuple of (hostname, session_token, expires_in_seconds) or None on failure.
+        Tuple of (hostname, session_token, expires_in_seconds).
+
+    Raises:
+        RuntimeError: naming the step that failed (the AWS call, the login
+            request or the missing session cookie), chained to the cause.
     """
     try:
         # Initialize MWAA client and request a web login token
         mwaa = boto3.client("mwaa", region_name=region)
         response = mwaa.create_web_login_token(Name=env_name)
-        # Extract the web server hostname, login token, and expiration time
-        web_server_host_name = response["WebServerHostname"]
-        web_token = response["WebToken"]
-        expires_in = response.get(
-            "ExpiresIn", 3600
-        )  # Default to 1 hour if not provided
-        # Construct the URL needed for authentication
-        login_url = f"https://{web_server_host_name}{login_path}"
-        login_payload = {"token": web_token}
-        # Make a POST request to the MWAA login url using the login payload
-        response = requests.post(login_url, data=login_payload, timeout=10)
-        # Check if login was successful
-        if response.status_code == 200:
-            # Safely retrieve the session cookie
-            session_token = response.cookies.get("_token")
-            if not session_token:
-                logging.error(
-                    "Login succeeded (HTTP 200) but session token cookie '_token' is missing"
-                )
-                AUTH_FAILURES.labels(auth_type="aws").inc()
-                return None
-            # Return the hostname, session cookie, and expiration time
-            return (f"https://{web_server_host_name}", session_token, expires_in)
-        else:
-            # Log an error
-            logging.error("Failed to log in: HTTP %d", response.status_code)
-            AUTH_FAILURES.labels(auth_type="aws").inc()
-            return None
-    except requests.RequestException as e:
-        # Log any exceptions raised during the request to the MWAA login endpoint
-        logging.error("Request failed: %s", str(e))
-        AUTH_FAILURES.labels(auth_type="aws").inc()
-        return None
     except Exception as e:
-        # Log any other unexpected exceptions
-        logging.error("An unexpected error occurred: %s", str(e))
-        AUTH_FAILURES.labels(auth_type="aws").inc()
-        return None
+        raise RuntimeError(
+            f"MWAA CreateWebLoginToken for environment {env_name!r} in "
+            f"{region} failed: {e}"
+        ) from e
+    # Extract the web server hostname, login token, and expiration time
+    web_server_host_name = response["WebServerHostname"]
+    web_token = response["WebToken"]
+    expires_in = response.get("ExpiresIn", 3600)  # Default to 1 hour
+    # The token travels in the POST body, never in the URL, so the URL is
+    # safe to put in messages.
+    login_url = f"https://{web_server_host_name}{login_path}"
+    try:
+        response = requests.post(login_url, data={"token": web_token}, timeout=10)
+    except requests.RequestException as e:
+        raise RuntimeError(f"MWAA login request to {login_url} failed: {e}") from e
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"MWAA login at {login_url} failed: HTTP {response.status_code}"
+        )
+    session_token = response.cookies.get("_token")
+    if not session_token:
+        raise RuntimeError(
+            f"MWAA login at {login_url} returned HTTP 200 without the "
+            "'_token' session cookie"
+        )
+    return (f"https://{web_server_host_name}", session_token, expires_in)
 
 
 class AWSAuthApiClient(client.ApiClient):
@@ -136,13 +129,15 @@ class AWSAuthApiClient(client.ApiClient):
     ):
         # Refresh MWAA session token only if necessary (expired or near expiration)
         if self._needs_token_refresh():
-            refreshed = get_token_info(self._region, self._env_name, self._login_path)
-            if not refreshed:
-                logger.error("Failed to refresh MWAA session token")
-                AUTH_FAILURES.labels(auth_type="aws").inc()
-                raise RuntimeError(
-                    "MWAA authentication failed; cannot obtain session token"
+            try:
+                refreshed = get_token_info(
+                    self._region, self._env_name, self._login_path
                 )
+            except RuntimeError as e:
+                # Counted once here, with the cause in the message.
+                AUTH_FAILURES.labels(auth_type="aws").inc()
+                logger.error("Failed to refresh MWAA session token: %s", e)
+                raise RuntimeError(f"MWAA authentication failed: {e}") from e
             # Update cached credentials and expiration time
             self._credentials = refreshed
             # expires_in is in seconds, compute absolute expiration time

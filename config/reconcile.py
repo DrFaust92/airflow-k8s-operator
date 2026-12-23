@@ -1,4 +1,4 @@
-import logging
+import json
 import os
 import time
 from contextlib import contextmanager
@@ -11,8 +11,6 @@ from config.metrics import (
     RESOURCE_OPERATIONS,
     RESOURCE_RECONCILIATION_DURATION,
 )
-
-_log = logging.getLogger(__name__)
 
 # How many times a delete handler retries before kopf gives up and releases the
 # finalizer (see resources/*.py delete handlers and the giveup handling below).
@@ -58,7 +56,10 @@ def track(
         raise
     except Exception as e:
         _record(resource_type, operation, start, ok=False)
-        _log.debug(f"Failed to {operation} {resource_type}: {e}")
+        # The full error (headers, body) stays at debug level; the per-object
+        # logger names the resource, and kopf posts only INFO and above as
+        # Events.
+        logger.debug(f"Failed to {operation} {resource_type}: {e}")
         detail = _describe(e)
         _set_status(patch, operation, "Error", f"{operation} failed: {detail}")
         logger.error(f"Failed to {operation} {resource_type}: {detail}")
@@ -147,14 +148,46 @@ def _describe(exc: Exception) -> str:
     Kubernetes Events, both readable by anyone who can read the resource. An
     HTTP error's full text includes response headers (cookies) and the body,
     which for a 422 echoes the submitted payload, such as a Variable value
-    resolved from a Secret. Keep only the status line; the full error goes to
-    the module logger at debug level.
+    resolved from a Secret. Keep only the status line, plus the field and
+    message of each Airflow 3 validation error so a rejected spec says what to
+    fix; the full error goes to the debug log.
     """
     status = getattr(exc, "status", None)
     if status is None:
         return str(exc)
     reason = getattr(exc, "reason", None)
-    return f"HTTP {status} {reason}" if reason else f"HTTP {status}"
+    summary = f"HTTP {status} {reason}" if reason else f"HTTP {status}"
+    if status in _PERMANENT_STATUSES:
+        detail = _validation_detail(getattr(exc, "body", None))
+        if detail:
+            return f"{summary}: {detail}"
+    return summary
+
+
+def _validation_detail(body) -> str:
+    """``loc: msg`` for each error in an Airflow 3 (FastAPI) validation body.
+
+    FastAPI answers with ``{"detail": [{"loc": [...], "msg": ..., "input":
+    ...}]}``. ``input`` echoes the submitted value, so it is dropped. Airflow
+    2's string ``detail`` is skipped too, because its validation messages quote
+    the rejected value.
+    """
+    if not body:
+        return ""
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError):
+        return ""
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if not isinstance(detail, list):
+        return ""
+    parts = []
+    for err in detail:
+        if not isinstance(err, dict) or "msg" not in err:
+            continue
+        loc = ".".join(str(p) for p in err.get("loc") or [])
+        parts.append(f"{loc}: {err['msg']}" if loc else str(err["msg"]))
+    return "; ".join(parts)
 
 
 def _is_permanent(exc: Exception) -> bool:

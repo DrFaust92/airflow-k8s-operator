@@ -30,8 +30,6 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
-# Target version for Python (e.g., "py314")
-target-version = "py314"
 line-length = 88
 
 [tool.ruff.lint]
