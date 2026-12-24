@@ -489,6 +489,43 @@ access to your DAGs repo. Upload is off unless `operator.dagsUri` is set.
   collide with another DAG in the same Airflow. The operator can't prevent
   that without running the code.
 
+## Multi-tenant hardening
+
+Like a `Dag`, other resources reach past their own namespace, so RBAC on them is
+a trust boundary too. Two opt-in operator settings narrow that; both are off by
+default so existing installs behave as before. They are recommended for
+clusters where several teams share one Airflow (`scope: cluster`):
+
+- `operator.authNamespaces` (env `AIRFLOW_AUTH_NAMESPACES`): namespaces whose
+  `AirflowUser` and `AirflowRole` resources the operator acts on. Users and
+  roles grant access to the whole Airflow (an `AirflowUser` may list any role,
+  including `Admin`), so keep them to a namespace only Airflow admins can
+  write to, e.g. `--set 'operator.authNamespaces={airflow-admin}'`. Elsewhere
+  they go to `phase=Error` and nothing is sent to Airflow. Deleting them still
+  works: the operator removes only a user or role the resource itself created
+  (before its namespace was excluded) and never one it would have adopted.
+  Empty (the default) allows every namespace; `["*"]` does too.
+- `operator.secretRefRequireLabel` (env `SECRET_REF_REQUIRE_LABEL`): resolve a
+  `secretRef` (Variables, Connections) or `passwordSecretRef` (AirflowUsers)
+  only from Secrets labelled `airflow.drfaust92/referenceable: "true"`.
+  Without it, anyone who can create one of those resources can have the
+  operator copy any Secret in the namespace into Airflow, even without RBAC to
+  read Secrets themselves. A reference to an unlabelled Secret goes to
+  `phase=Error` naming the Secret and the label to add:
+
+  ```bash
+  kubectl label secret jane-password airflow.drfaust92/referenceable=true
+  ```
+
+  ConfigMaps (`Dag` `spec.source.configMapRef`) are not gated: they are not
+  secret, and `Dag` RBAC is already the boundary for DAG sources.
+
+Both rejections are permanent until something changes. A resource that already
+synced picks the fix up on its next periodic reconcile. A resource whose
+create was rejected never took ownership of anything in Airflow, so after
+allowing its namespace or labelling its Secret, re-create it
+(`kubectl replace --force -f ...`).
+
 ## Project Architecture
 
 This operator is a small Kubernetes controller whose responsibility is to reconcile custom resources representing Airflow objects (Variables, Connections, Pools, and Dags) with a target Airflow instance. The project follows a simple, modular layout:

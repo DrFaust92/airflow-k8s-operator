@@ -1,7 +1,21 @@
 import logging
+import os
 from collections.abc import Mapping
 
+import kopf
 from kubernetes import client
+
+# Label a Secret must carry, with value "true", before a resource may reference
+# it when SECRET_REF_REQUIRE_LABEL is on.
+REFERENCEABLE_LABEL = "airflow.drfaust92/referenceable"
+
+# Off by default: any Secret in the resource's namespace may be referenced, as
+# before this setting existed. On: only Secrets labelled REFERENCEABLE_LABEL,
+# so someone who can create a Variable/Connection/AirflowUser but not read
+# Secrets cannot have the operator copy an arbitrary Secret into Airflow.
+SECRET_REF_REQUIRE_LABEL = (
+    os.getenv("SECRET_REF_REQUIRE_LABEL", "").strip().lower() == "true"
+)
 
 
 def _get_secret_value(
@@ -91,6 +105,8 @@ def get_secret_value_with_version(
 
     Raises:
         ValueError: If the Secret or key is not found.
+        kopf.PermanentError: If SECRET_REF_REQUIRE_LABEL is on and the Secret
+            lacks REFERENCEABLE_LABEL.
     """
     import base64
 
@@ -101,6 +117,15 @@ def get_secret_value_with_version(
             f"Failed to fetch Secret '{secret_name}' from namespace "
             f"'{namespace}': HTTP {e.status}"
         ) from e
+    # Checked before the key so an unlabelled Secret reveals nothing about its
+    # contents.
+    labels = (secret.metadata and secret.metadata.labels) or {}
+    if SECRET_REF_REQUIRE_LABEL and labels.get(REFERENCEABLE_LABEL) != "true":
+        raise kopf.PermanentError(
+            f"Secret '{secret_name}' in namespace '{namespace}' may not be "
+            f'referenced: add label {REFERENCEABLE_LABEL}="true" to it '
+            f"(operator setting SECRET_REF_REQUIRE_LABEL)"
+        )
     if not secret.data or secret_key not in secret.data:
         raise ValueError(
             f"Key '{secret_key}' not found in Secret '{secret_name}' in "

@@ -7,6 +7,7 @@ import pytest
 from airflow_client.client.exceptions import ApiException, NotFoundException
 
 import config.auth_manager as auth_manager
+import config.reconcile as reconcile
 import resources.roles as roles
 import resources.users as users
 
@@ -295,3 +296,134 @@ def test_auth_manager_api_quotes_names_and_sends_update_mask():
     assert client.call_api.call_args.args[:2] == ("/users/jane", "PATCH")
     assert kwargs["query_params"] == [("update_mask", "email,roles")]
     assert kwargs["body"] == {"email": "e"}
+
+
+# --- AIRFLOW_AUTH_NAMESPACES limits where users and roles are managed from --
+
+
+def _limit_auth(monkeypatch, *namespaces):
+    monkeypatch.setattr(reconcile, "AUTH_NAMESPACES", frozenset(namespaces))
+
+
+CREATED = {"create_role": {"message": "created"}, "create_user": {"message": "c"}}
+
+
+@pytest.mark.parametrize("allowed", [(), ("ns",), ("*",), ("admin-ns", "ns")])
+def test_auth_gate_allows_unset_listed_and_wildcard(monkeypatch, allowed):
+    _limit_auth(monkeypatch, *allowed)
+    assert reconcile.auth_resources_allowed("ns")
+
+
+def test_auth_gate_denies_unlisted_namespace(monkeypatch):
+    _limit_auth(monkeypatch, "admin-ns")
+    assert not reconcile.auth_resources_allowed("ns")
+
+
+def test_create_role_outside_auth_namespaces_is_denied(role_api, monkeypatch):
+    _limit_auth(monkeypatch, "admin-ns")
+    patch = _patch()
+    with pytest.raises(kopf.PermanentError):
+        roles.create_role(
+            spec=ROLE_SPEC, name="data-eng", namespace="ns", logger=logger, patch=patch
+        )
+    role_api.post_role.assert_not_called()
+    assert patch.status["phase"] == "Error"
+    assert "AIRFLOW_AUTH_NAMESPACES" in patch.status["message"]
+
+
+def test_create_role_in_auth_namespace_is_allowed(role_api, monkeypatch):
+    _limit_auth(monkeypatch, "ns")
+    roles.create_role(
+        spec=ROLE_SPEC, name="data-eng", namespace="ns", logger=logger, patch=_patch()
+    )
+    role_api.post_role.assert_called_once()
+
+
+def test_reconcile_role_outside_auth_namespaces_is_denied(role_api, monkeypatch):
+    _limit_auth(monkeypatch, "admin-ns")
+    patch = _patch()
+    with pytest.raises(kopf.PermanentError):
+        roles.reconcile_role(
+            spec=ROLE_SPEC,
+            name="data-eng",
+            namespace="ns",
+            logger=logger,
+            patch=patch,
+            status=CREATED,
+        )
+    role_api.patch_role.assert_not_called()
+    role_api.post_role.assert_not_called()
+    assert "AIRFLOW_AUTH_NAMESPACES" in patch.status["message"]
+
+
+def test_create_user_outside_auth_namespaces_is_denied(user_api, monkeypatch):
+    _limit_auth(monkeypatch, "admin-ns")
+    patch = _patch()
+    with pytest.raises(kopf.PermanentError):
+        users.create_user(
+            spec=USER_SPEC, name="jane", namespace="ns", logger=logger, patch=patch
+        )
+    user_api.post_user.assert_not_called()
+    assert "AIRFLOW_AUTH_NAMESPACES" in patch.status["message"]
+
+
+def test_create_user_in_auth_namespace_is_allowed(user_api, monkeypatch):
+    _limit_auth(monkeypatch, "ns")
+    users.create_user(
+        spec=USER_SPEC, name="jane", namespace="ns", logger=logger, patch=_patch()
+    )
+    user_api.post_user.assert_called_once()
+
+
+def test_reconcile_user_outside_auth_namespaces_is_denied(user_api, monkeypatch):
+    _limit_auth(monkeypatch, "admin-ns")
+    with pytest.raises(kopf.PermanentError):
+        users.reconcile_user(
+            spec=USER_SPEC,
+            name="jane",
+            namespace="ns",
+            logger=logger,
+            patch=_patch(),
+            status=CREATED,
+        )
+    user_api.patch_user.assert_not_called()
+    user_api.post_user.assert_not_called()
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+def test_delete_outside_auth_namespaces_leaves_uncreated_objects(
+    role_api, user_api, monkeypatch, adopt
+):
+    # A denied create never recorded ownership, and spec.adopt (even from an
+    # adopting namespace) must not let the resource delete someone else's
+    # user or role. The handler still returns so the finalizer is released.
+    _limit_auth(monkeypatch, "admin-ns")
+    role = roles.delete_role(
+        spec={**ROLE_SPEC, "adopt": adopt},
+        name="data-eng",
+        namespace="ns",
+        logger=logger,
+    )
+    user = users.delete_user(
+        spec={**USER_SPEC, "adopt": adopt}, name="jane", namespace="ns", logger=logger
+    )
+    role_api.delete_role.assert_not_called()
+    user_api.delete_user.assert_not_called()
+    assert "not managed" in role["message"]
+    assert "not managed" in user["message"]
+
+
+def test_delete_outside_auth_namespaces_cleans_up_objects_it_created(
+    role_api, user_api, monkeypatch
+):
+    # Created before the namespace was excluded: the resource still owns the
+    # object, so deleting the resource removes it instead of orphaning it.
+    _limit_auth(monkeypatch, "admin-ns")
+    roles.delete_role(
+        spec=ROLE_SPEC, name="data-eng", namespace="ns", logger=logger, status=CREATED
+    )
+    users.delete_user(
+        spec=USER_SPEC, name="jane", namespace="ns", logger=logger, status=CREATED
+    )
+    role_api.delete_role.assert_called_once_with("Data Engineers")
+    user_api.delete_user.assert_called_once_with("jane")

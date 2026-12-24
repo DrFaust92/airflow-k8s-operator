@@ -10,6 +10,8 @@ from config.reconcile import (
     adopt_conflict,
     adoption_allowed,
     adoption_denied,
+    auth_resources_allowed,
+    auth_resources_denied,
     owns,
     track,
 )
@@ -50,6 +52,8 @@ def create_user(spec, name, namespace, logger, patch, **kwargs):
     username = _username(name, spec)
     logger.info(f"Creating Airflow User: {username}")
     with track("user", "create", logger, patch=patch):
+        if not auth_resources_allowed(namespace):
+            raise auth_resources_denied("User", username, namespace)
         parsed = AirflowUserSpec.model_validate(spec)
         if parsed.adopt and not adoption_allowed(namespace):
             raise adoption_denied("User", username, namespace)
@@ -86,6 +90,8 @@ def reconcile_user(spec, name, namespace, logger, patch, status=None, **kwargs):
         logger.info(f"User {username} is not managed by this resource; skipping")
         return None
     with track("user", "update", logger, patch=patch):
+        if not auth_resources_allowed(namespace):
+            raise auth_resources_denied("User", username, namespace)
         password, version = _password(parsed, namespace)
         user = _build_user(username, parsed)
         try:
@@ -108,7 +114,11 @@ def reconcile_user(spec, name, namespace, logger, patch, status=None, **kwargs):
 @kopf.on.delete(*_RESOURCE, retries=DELETE_MAX_RETRIES)
 def delete_user(spec, name, namespace, logger, retry=0, status=None, **kwargs):
     username = _username(name, spec)
-    adopt = AirflowUserSpec.model_validate(spec).adopt
+    # Outside AIRFLOW_AUTH_NAMESPACES spec.adopt grants nothing: only an object
+    # this resource created (before the namespace was excluded) is deleted.
+    adopt = AirflowUserSpec.model_validate(spec).adopt and auth_resources_allowed(
+        namespace
+    )
     if not owns(status, "create_user", adopt, namespace):
         logger.info(f"User {username} is not managed by this resource; leaving it")
         return {"message": f"User {username} left in Airflow (not managed)."}
