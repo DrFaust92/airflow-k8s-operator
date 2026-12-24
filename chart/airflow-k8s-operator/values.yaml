@@ -180,6 +180,15 @@ operator:
   # without spec.source). Empty means only the release namespace; ["*"] allows
   # every namespace. Resources can always manage objects they created.
   adoptNamespaces: []
+  # -- (list) namespaces whose AirflowUser and AirflowRole resources the
+  # operator acts on; elsewhere they go to phase=Error and are not applied
+  # (deleting them still works). Empty allows every namespace. Recommended for
+  # multi-tenant clusters with scope: cluster, e.g. ["airflow-admin"].
+  authNamespaces: []
+  # -- (bool) only resolve secretRef/passwordSecretRef from Secrets labelled
+  # airflow.drfaust92/referenceable: "true". Recommended for multi-tenant
+  # clusters, so creating a resource doesn't grant reading any Secret in the namespace.
+  secretRefRequireLabel: false
 
   basicAuthSecret:
     # -- (bool) whether to use basic auth secrets

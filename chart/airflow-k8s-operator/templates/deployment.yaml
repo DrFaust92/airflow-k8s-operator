@@ -71,6 +71,14 @@ spec:
             {{- end }}
             - name: AIRFLOW_ADOPT_NAMESPACES
               value: {{ .Values.operator.adoptNamespaces | default (list .Release.Namespace) | join "," | quote }}
+            {{- with .Values.operator.authNamespaces }}
+            - name: AIRFLOW_AUTH_NAMESPACES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if .Values.operator.secretRefRequireLabel }}
+            - name: SECRET_REF_REQUIRE_LABEL
+              value: "true"
+            {{- end }}
             {{- with .Values.operator.dagsSourcePrefixes }}
             - name: AIRFLOW_DAGS_SOURCE_PREFIXES
               value: {{ join "," . | quote }}

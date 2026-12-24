@@ -1,6 +1,6 @@
 # airflow-k8s-operator
 
-![Version: 0.26.1](https://img.shields.io/badge/Version-0.26.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.12.1](https://img.shields.io/badge/AppVersion-0.12.1-informational?style=flat-square)
+![Version: 0.27.0](https://img.shields.io/badge/Version-0.27.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.12.1](https://img.shields.io/badge/AppVersion-0.12.1-informational?style=flat-square)
 
 A Helm chart for Kubernetes Airflow Operator
 
@@ -37,6 +37,7 @@ A Helm chart for Kubernetes Airflow Operator
 | nodeSelector | object | `{}` |  |
 | operator.adoptNamespaces | list | `[]` | namespaces whose resources may adopt objects that already exist in Airflow (spec.adopt on Variables/Connections/Pools/AirflowRoles/AirflowUsers, and Dag resources without spec.source). Empty means only the release namespace; ["*"] allows every namespace. Resources can always manage objects they created. |
 | operator.airflowHost | string | `""` | address for the operator |
+| operator.authNamespaces | list | `[]` | namespaces whose AirflowUser and AirflowRole resources the operator acts on; elsewhere they go to phase=Error and are not applied (deleting them still works). Empty allows every namespace. Recommended for multi-tenant clusters with scope: cluster, e.g. ["airflow-admin"]. |
 | operator.basicAuthSecret.create | bool | `false` | whether to create the basic auth secret If set to false, you must provide a Kubernetes secret with the name specified in `secretName`. The secret must contain the keys specified in `usernameKey` and `passwordKey`. If the secret or keys do not exist, the deployment will fail. |
 | operator.basicAuthSecret.enabled | bool | `false` | whether to use basic auth secrets |
 | operator.basicAuthSecret.password | string | `""` | password to store in the created secret (required when create is true) |
@@ -48,6 +49,7 @@ A Helm chart for Kubernetes Airflow Operator
 | operator.dagsUri | string | `""` | destination for DAG uploads (spec.source): gs://bucket/prefix, s3://bucket/prefix, or file:///path (e.g. a PVC added via volumes/volumeMounts). Empty disables DAG upload; Dag resources then adopt existing DAGs only. |
 | operator.livenessProbeAddress | string | `"http://0.0.0.0:{{ .Values.port }}/healthz"` | liveness probe address for the operator |
 | operator.logFormat | string | `"json"` | log format for the operator (full, json, simple) |
+| operator.secretRefRequireLabel | bool | `false` | only resolve secretRef/passwordSecretRef from Secrets labelled airflow.drfaust92/referenceable: "true". Recommended for multi-tenant clusters, so creating a resource doesn't grant reading any Secret in the namespace. |
 | operator.verbose | bool | `false` | enable kopf verbose (debug) logging |
 | podAnnotations | map | `{}` | annotations to add to the pod |
 | podLabels | map | `{}` | labels to add to the pod |

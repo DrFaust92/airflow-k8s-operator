@@ -9,6 +9,8 @@ from config.reconcile import (
     adopt_conflict,
     adoption_allowed,
     adoption_denied,
+    auth_resources_allowed,
+    auth_resources_denied,
     owns,
     track,
 )
@@ -39,6 +41,8 @@ def create_role(spec, name, namespace, logger, patch, **kwargs):
     role_name = _role_name(name, spec)
     logger.info(f"Creating Airflow Role: {role_name}")
     with track("role", "create", logger, patch=patch):
+        if not auth_resources_allowed(namespace):
+            raise auth_resources_denied("Role", role_name, namespace)
         adopt = AirflowRoleSpec.model_validate(spec).adopt
         if adopt and not adoption_allowed(namespace):
             raise adoption_denied("Role", role_name, namespace)
@@ -71,6 +75,8 @@ def reconcile_role(spec, name, namespace, logger, patch, status=None, **kwargs):
         logger.info(f"Role {role_name} is not managed by this resource; skipping")
         return None
     with track("role", "update", logger, patch=patch):
+        if not auth_resources_allowed(namespace):
+            raise auth_resources_denied("Role", role_name, namespace)
         role = _build_role(role_name, spec)
         try:
             auth_manager_api.patch_role(role_name, role)
@@ -83,7 +89,11 @@ def reconcile_role(spec, name, namespace, logger, patch, status=None, **kwargs):
 @kopf.on.delete(*_RESOURCE, retries=DELETE_MAX_RETRIES)
 def delete_role(spec, name, namespace, logger, retry=0, status=None, **kwargs):
     role_name = _role_name(name, spec)
-    adopt = AirflowRoleSpec.model_validate(spec).adopt
+    # Outside AIRFLOW_AUTH_NAMESPACES spec.adopt grants nothing: only an object
+    # this resource created (before the namespace was excluded) is deleted.
+    adopt = AirflowRoleSpec.model_validate(spec).adopt and auth_resources_allowed(
+        namespace
+    )
     if not owns(status, "create_role", adopt, namespace):
         logger.info(f"Role {role_name} is not managed by this resource; leaving it")
         return {"message": f"Role {role_name} left in Airflow (not managed)."}

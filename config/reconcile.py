@@ -93,9 +93,12 @@ def track(
 # resource takes over an object it did not create, so in a cluster where many
 # namespaces share one Airflow only the operator admin may grant it; a
 # per-resource flag alone can be set by anyone who can create the resource.
-ADOPT_NAMESPACES = frozenset(
-    n.strip() for n in os.getenv("AIRFLOW_ADOPT_NAMESPACES", "").split(",") if n.strip()
-)
+def _namespaces(env: str) -> frozenset[str]:
+    """The comma-separated namespace list in env var ``env`` (empty if unset)."""
+    return frozenset(n.strip() for n in os.getenv(env, "").split(",") if n.strip())
+
+
+ADOPT_NAMESPACES = _namespaces("AIRFLOW_ADOPT_NAMESPACES")
 
 
 def adoption_allowed(namespace) -> bool:
@@ -106,6 +109,25 @@ def adoption_denied(kind: str, name: str, namespace):
     return kopf.PermanentError(
         f"{kind} {name}: adopting existing Airflow objects is not allowed in "
         f"namespace {namespace} (operator setting AIRFLOW_ADOPT_NAMESPACES)"
+    )
+
+
+# Namespaces whose AirflowUser and AirflowRole resources the operator acts on
+# (comma-separated; "*" allows all). Unset allows all, as before this setting
+# existed. Users and roles grant access to the whole Airflow, so in a cluster
+# where many namespaces share one Airflow the operator admin may want to keep
+# them to a namespace only admins can write to.
+AUTH_NAMESPACES = _namespaces("AIRFLOW_AUTH_NAMESPACES")
+
+
+def auth_resources_allowed(namespace) -> bool:
+    return not AUTH_NAMESPACES or "*" in AUTH_NAMESPACES or namespace in AUTH_NAMESPACES
+
+
+def auth_resources_denied(kind: str, name: str, namespace):
+    return kopf.PermanentError(
+        f"{kind} {name}: Airflow {kind.lower()}s are not managed from namespace "
+        f"{namespace} (operator setting AIRFLOW_AUTH_NAMESPACES)"
     )
 
 
