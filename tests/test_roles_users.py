@@ -7,6 +7,7 @@ import pytest
 from airflow_client.client.exceptions import ApiException, NotFoundException
 
 import config.auth_manager as auth_manager
+import config.client as core_client
 import resources.roles as roles
 import resources.users as users
 
@@ -231,13 +232,14 @@ def test_auth_manager_reuses_core_client_on_airflow_2(monkeypatch, fresh_client_
 def _airflow_3(monkeypatch, username=None, password=None, token=None, basic=None):
     monkeypatch.setattr(auth_manager, "AIRFLOW_AUTH_MANAGER_BASE_URL", "/auth/fab/v1")
     monkeypatch.setattr(auth_manager, "AIRFLOW_API_BASE_URL", "/api/v2")
-    monkeypatch.setattr(auth_manager, "IS_API_V2", True)
     monkeypatch.setattr(auth_manager, "AIRFLOW_HOST_ROOT", "http://airflow:8080")
-    monkeypatch.setattr(auth_manager, "USE_GOOGLE_AUTH", None)
-    monkeypatch.setattr(auth_manager, "USE_AWS_AUTH", None)
-    monkeypatch.setattr(auth_manager, "AIRFLOW_USERNAME", username)
-    monkeypatch.setattr(auth_manager, "AIRFLOW_PASSWORD", password)
-    monkeypatch.setattr(auth_manager, "AIRFLOW_ACCESS_TOKEN", token)
+    # Credentials and auth flags are read by config.client.build_api_client.
+    monkeypatch.setattr(core_client, "IS_API_V2", True)
+    monkeypatch.setattr(core_client, "USE_GOOGLE_AUTH", None)
+    monkeypatch.setattr(core_client, "USE_AWS_AUTH", None)
+    monkeypatch.setattr(core_client, "AIRFLOW_USERNAME", username)
+    monkeypatch.setattr(core_client, "AIRFLOW_PASSWORD", password)
+    monkeypatch.setattr(core_client, "AIRFLOW_ACCESS_TOKEN", token)
     monkeypatch.setattr(auth_manager, "AIRFLOW_AUTH_MANAGER_BASIC_AUTH", basic)
 
 
@@ -246,7 +248,7 @@ def test_auth_manager_uses_jwt_on_airflow_3(monkeypatch, fresh_client_cache):
     # JWT, so username/password go through /auth/token like the core API.
     _airflow_3(monkeypatch, username="admin", password="pw")
     c = auth_manager.get_auth_manager_api_client()
-    assert isinstance(c, auth_manager.JwtAuthApiClient)
+    assert isinstance(c, core_client.JwtAuthApiClient)
     assert c.configuration.host == "http://airflow:8080/auth/fab/v1"
     assert c._token_url == "http://airflow:8080/auth/token"
     assert "Basic" not in c.configuration.auth_settings()
@@ -263,7 +265,7 @@ def test_auth_manager_uses_access_token_on_airflow_3(monkeypatch, fresh_client_c
 def test_auth_manager_basic_auth_opt_in_for_legacy_fab(monkeypatch, fresh_client_cache):
     _airflow_3(monkeypatch, username="admin", password="pw", token="tok", basic="true")
     c = auth_manager.get_auth_manager_api_client()
-    assert not isinstance(c, auth_manager.JwtAuthApiClient)
+    assert not isinstance(c, core_client.JwtAuthApiClient)
     assert c.configuration.auth_settings()["Basic"]["value"].startswith("Basic ")
     assert "Authorization" not in c.default_headers
 
