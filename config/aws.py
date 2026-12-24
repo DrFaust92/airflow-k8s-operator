@@ -2,10 +2,10 @@ import logging
 import os
 import time
 
-import airflow_client.client as client
 import boto3
 import requests
 
+from config.api_client import AuthApiClient
 from config.base import AIRFLOW_API_BASE_URL
 from config.metrics import AUTH_FAILURES
 
@@ -89,7 +89,7 @@ def _error_code(exc: Exception) -> str:
     return type(exc).__name__
 
 
-class AWSAuthApiClient(client.ApiClient):
+class AWSAuthApiClient(AuthApiClient):
     """API client with MWAA token caching and refresh logic.
 
     Implements token caching to avoid unnecessary MWAA API calls.
@@ -127,26 +127,7 @@ class AWSAuthApiClient(client.ApiClient):
         time_until_expiry = self._token_expires_at - time.time()
         return time_until_expiry <= self.TOKEN_REFRESH_GRACE
 
-    def call_api(
-        self,
-        resource_path,
-        method,
-        path_params=None,
-        query_params=None,
-        header_params=None,
-        body=None,
-        post_params=None,
-        files=None,
-        response_type=None,
-        auth_settings=None,
-        async_req=None,
-        _return_http_data_only=None,
-        collection_formats=None,
-        _preload_content=True,
-        _request_timeout=None,
-        _host=None,
-        _check_type=None,
-    ):
+    def _auth_headers(self, force=False):
         # Refresh MWAA session token only if necessary (expired or near expiration)
         if self._needs_token_refresh():
             try:
@@ -162,42 +143,11 @@ class AWSAuthApiClient(client.ApiClient):
             self._credentials = refreshed
             # expires_in is in seconds, compute absolute expiration time
             self._token_expires_at = time.time() + refreshed[2]
+        return {
+            "Authorization": f"Bearer {self._credentials[1]}",
+            "Content-Type": "application/json",
+        }
 
-        # Set the authorization header
-        if header_params is None:
-            header_params = {}
-        header_params["Authorization"] = f"Bearer {self._credentials[1]}"
-        header_params["Content-Type"] = "application/json"
-
-        # Ensure the call targets the correct host + API base path
-        host = f"{self._credentials[0].rstrip('/')}{self._api_base_url}"
-
-        return super().call_api(
-            resource_path,
-            method,
-            path_params=path_params,
-            query_params=query_params,
-            header_params=header_params,
-            body=body,
-            post_params=post_params,
-            files=files,
-            response_type=response_type,
-            auth_settings=auth_settings,
-            async_req=async_req,
-            _return_http_data_only=_return_http_data_only,
-            collection_formats=collection_formats,
-            _preload_content=_preload_content,
-            _request_timeout=_request_timeout,
-            _host=host,
-            _check_type=_check_type,
-        )
-
-
-# Defer MWAA token acquisition until the first API call to avoid import-time failures.
-credentials = None
-
-# Configuration host will be overridden per call via the `_host` parameter in `call_api`.
-configuration = client.Configuration(host=AIRFLOW_API_BASE_URL)
-aws_api_client = AWSAuthApiClient(
-    configuration, AWS_REGION, MWAA_ENV_NAME, MWAA_LOGIN_PATH, credentials
-)
+    def _request_host(self, host):
+        # Ensure the call targets the MWAA web server + API base path.
+        return f"{self._credentials[0].rstrip('/')}{self._api_base_url}"
