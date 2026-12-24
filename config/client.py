@@ -7,9 +7,14 @@ import time
 
 import airflow_client.client as client
 import requests
-from airflow_client.client.exceptions import UnauthorizedException
 
-from config.base import AIRFLOW_HOST, AIRFLOW_HOST_ROOT, IS_API_V2
+from config.api_client import AuthApiClient
+from config.base import (
+    AIRFLOW_API_BASE_URL,
+    AIRFLOW_HOST,
+    AIRFLOW_HOST_ROOT,
+    IS_API_V2,
+)
 from config.metrics import AUTH_FAILURES
 
 logger = logging.getLogger(__name__)
@@ -40,7 +45,7 @@ def _jwt_expiry(token: str) -> float:
         return 0.0
 
 
-class JwtAuthApiClient(client.ApiClient):
+class JwtAuthApiClient(AuthApiClient):
     """Airflow 3 (/api/v2) username/password auth.
 
     The 2.x client only wires HTTP Basic auth, and Airflow 3 requires a JWT
@@ -49,6 +54,8 @@ class JwtAuthApiClient(client.ApiClient):
     expiry and reactively on a 401 (so a token that expires mid-reconcile
     self-heals within the same handler call).
     """
+
+    retry_on_unauthorized = True
 
     def __init__(self, configuration, host_root, username, password):
         super().__init__(configuration)
@@ -94,108 +101,83 @@ class JwtAuthApiClient(client.ApiClient):
                 self._fetch_token()
             return f"Bearer {self._token}"
 
-    def call_api(
-        self,
-        resource_path,
-        method,
-        path_params=None,
-        query_params=None,
-        header_params=None,
-        body=None,
-        post_params=None,
-        files=None,
-        response_type=None,
-        auth_settings=None,
-        async_req=None,
-        _return_http_data_only=None,
-        collection_formats=None,
-        _preload_content=True,
-        _request_timeout=None,
-        _host=None,
-        _check_type=None,
-    ):
-        if header_params is None:
-            header_params = {}
-        header_params["Authorization"] = self._authorization()
-        try:
-            return super().call_api(
-                resource_path,
-                method,
-                path_params,
-                query_params,
-                header_params,
-                body,
-                post_params,
-                files,
-                response_type,
-                auth_settings,
-                async_req,
-                _return_http_data_only,
-                collection_formats,
-                _preload_content,
-                _request_timeout,
-                _host,
-                _check_type,
-            )
-        except UnauthorizedException:
-            # Token likely expired mid-flight; force a refresh and retry once.
-            header_params["Authorization"] = self._authorization(force=True)
-            return super().call_api(
-                resource_path,
-                method,
-                path_params,
-                query_params,
-                header_params,
-                body,
-                post_params,
-                files,
-                response_type,
-                auth_settings,
-                async_req,
-                _return_http_data_only,
-                collection_formats,
-                _preload_content,
-                _request_timeout,
-                _host,
-                _check_type,
-            )
+    def _auth_headers(self, force=False):
+        return {"Authorization": self._authorization(force)}
 
 
-if USE_GOOGLE_AUTH is not None and USE_GOOGLE_AUTH.lower() in ["true"]:
-    from config.gcp import gcp_api_client
+def is_enabled(flag) -> bool:
+    return flag is not None and flag.lower() == "true"
 
-    api_client = gcp_api_client
-elif USE_AWS_AUTH is not None and USE_AWS_AUTH.lower() in ["true"]:
-    from config.aws import aws_api_client
 
-    api_client = aws_api_client
-elif AIRFLOW_USERNAME and AIRFLOW_PASSWORD:
-    if IS_API_V2:
+def auth_mode():
+    """The configured auth mode, in order of precedence, or None."""
+    if is_enabled(USE_GOOGLE_AUTH):
+        return "google"
+    if is_enabled(USE_AWS_AUTH):
+        return "aws"
+    if AIRFLOW_USERNAME and AIRFLOW_PASSWORD:
+        return "jwt" if IS_API_V2 else "basic"
+    if AIRFLOW_ACCESS_TOKEN:
+        return "token"
+    return None
+
+
+def build_api_client(configuration, host_root, api_base_url):
+    """An ApiClient for ``configuration`` with the configured credentials.
+
+    ``host_root`` is the Airflow host without an API path (for the Airflow 3
+    /auth/token endpoint) and ``api_base_url`` the API path MWAA calls go to.
+    Returns None when no credentials are configured; callers raise their own
+    error.
+    """
+    mode = auth_mode()
+    if mode == "google":
+        from config.gcp import GoogleAuthApiClient, auth_req, credentials
+
+        return GoogleAuthApiClient(configuration, credentials, auth_req)
+    if mode == "aws":
+        from config.aws import (
+            AWS_REGION,
+            MWAA_ENV_NAME,
+            MWAA_LOGIN_PATH,
+            AWSAuthApiClient,
+        )
+
+        # No credentials yet: the MWAA token is fetched on the first API call.
+        return AWSAuthApiClient(
+            configuration,
+            AWS_REGION,
+            MWAA_ENV_NAME,
+            MWAA_LOGIN_PATH,
+            None,
+            api_base_url=api_base_url,
+        )
+    if mode == "jwt":
         # Airflow 3: exchange username/password for a JWT and send it as Bearer.
-        configuration = client.Configuration(host=AIRFLOW_HOST)
-        api_client = JwtAuthApiClient(
-            configuration, AIRFLOW_HOST_ROOT, AIRFLOW_USERNAME, AIRFLOW_PASSWORD
+        return JwtAuthApiClient(
+            configuration, host_root, AIRFLOW_USERNAME, AIRFLOW_PASSWORD
         )
-    else:
+    if mode == "basic":
         # Airflow 2: HTTP Basic auth against /api/v1.
-        configuration = client.Configuration(
-            host=AIRFLOW_HOST, username=AIRFLOW_USERNAME, password=AIRFLOW_PASSWORD
+        configuration.username = AIRFLOW_USERNAME
+        configuration.password = AIRFLOW_PASSWORD
+        return client.ApiClient(configuration=configuration)
+    if mode == "token":
+        # Static bearer token. The 2.x client's Configuration(access_token=...)
+        # is ignored (auth_settings only wires Basic), so set the header
+        # explicitly. Works for both /api/v1 and /api/v2.
+        token_client = client.ApiClient(configuration=configuration)
+        token_client.set_default_header(
+            "Authorization", f"Bearer {AIRFLOW_ACCESS_TOKEN}"
         )
-        api_client = client.ApiClient(configuration=configuration)
-elif AIRFLOW_ACCESS_TOKEN:
-    # Static bearer token. The 2.x client's Configuration(access_token=...) is
-    # ignored (auth_settings only wires Basic), so set the header explicitly.
-    # Works for both /api/v1 and /api/v2.
-    configuration = client.Configuration(host=AIRFLOW_HOST)
-    api_client = client.ApiClient(configuration=configuration)
-    api_client.set_default_header("Authorization", f"Bearer {AIRFLOW_ACCESS_TOKEN}")
-    logger.warning(
-        "Using a static AIRFLOW_ACCESS_TOKEN; it is not refreshed and the "
-        "operator will start failing once it expires. For a long-running "
-        "operator, prefer AIRFLOW_USERNAME/AIRFLOW_PASSWORD (auto-refreshed "
-        "against Airflow 3's /auth/token) or rotate the token out-of-band."
-    )
-else:
+        return token_client
+    return None
+
+
+api_client = build_api_client(
+    client.Configuration(host=AIRFLOW_HOST), AIRFLOW_HOST_ROOT, AIRFLOW_API_BASE_URL
+)
+if api_client is None:
     raise RuntimeError(
         "Airflow client authentication is not configured.\n\n"
         + "Configure at least one of the following options:\n"
@@ -204,4 +186,11 @@ else:
         + "- Set AIRFLOW_USERNAME and AIRFLOW_PASSWORD for basic auth (Airflow 2) "
         + "or JWT auth (Airflow 3), or\n"
         + "- Set AIRFLOW_ACCESS_TOKEN for token-based authentication."
+    )
+if auth_mode() == "token":
+    logger.warning(
+        "Using a static AIRFLOW_ACCESS_TOKEN; it is not refreshed and the "
+        "operator will start failing once it expires. For a long-running "
+        "operator, prefer AIRFLOW_USERNAME/AIRFLOW_PASSWORD (auto-refreshed "
+        "against Airflow 3's /auth/token) or rotate the token out-of-band."
     )

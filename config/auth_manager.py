@@ -23,28 +23,16 @@ import os
 import airflow_client.client as client
 import kopf
 
+from config import client as core
 from config.base import (
     AIRFLOW_API_BASE_URL,
     AIRFLOW_AUTH_MANAGER_BASE_URL,
     AIRFLOW_HOST_ROOT,
-    IS_API_V2,
 )
-from config.client import (
-    AIRFLOW_ACCESS_TOKEN,
-    AIRFLOW_PASSWORD,
-    AIRFLOW_USERNAME,
-    USE_AWS_AUTH,
-    USE_GOOGLE_AUTH,
-    JwtAuthApiClient,
-    api_client,
-)
+from config.client import api_client, is_enabled
 
 # Legacy (pre-3.2) FAB providers only accept the FAB API auth backends.
 AIRFLOW_AUTH_MANAGER_BASIC_AUTH = os.getenv("AIRFLOW_AUTH_MANAGER_BASIC_AUTH")
-
-
-def _enabled(flag) -> bool:
-    return flag is not None and flag.lower() == "true"
 
 
 @functools.cache
@@ -61,51 +49,20 @@ def get_auth_manager_api_client() -> client.ApiClient:
         return api_client
 
     configuration = client.Configuration(host=f"{AIRFLOW_HOST_ROOT}{base}")
-    if _enabled(AIRFLOW_AUTH_MANAGER_BASIC_AUTH):
-        if not (AIRFLOW_USERNAME and AIRFLOW_PASSWORD):
+    if is_enabled(AIRFLOW_AUTH_MANAGER_BASIC_AUTH):
+        if not (core.AIRFLOW_USERNAME and core.AIRFLOW_PASSWORD):
             raise kopf.PermanentError(
                 "AIRFLOW_AUTH_MANAGER_BASIC_AUTH is set but AIRFLOW_USERNAME "
                 "and AIRFLOW_PASSWORD are not."
             )
-        configuration.username = AIRFLOW_USERNAME
-        configuration.password = AIRFLOW_PASSWORD
+        configuration.username = core.AIRFLOW_USERNAME
+        configuration.password = core.AIRFLOW_PASSWORD
         return client.ApiClient(configuration=configuration)
 
     # Same credentials as the core API, against the auth manager base path.
-    if _enabled(USE_GOOGLE_AUTH):
-        from config.gcp import GoogleAuthApiClient, auth_req, credentials
-
-        return GoogleAuthApiClient(configuration, credentials, auth_req)
-    if _enabled(USE_AWS_AUTH):
-        from config.aws import (
-            AWS_REGION,
-            MWAA_ENV_NAME,
-            MWAA_LOGIN_PATH,
-            AWSAuthApiClient,
-        )
-
-        return AWSAuthApiClient(
-            configuration,
-            AWS_REGION,
-            MWAA_ENV_NAME,
-            MWAA_LOGIN_PATH,
-            None,
-            api_base_url=base,
-        )
-    if AIRFLOW_USERNAME and AIRFLOW_PASSWORD:
-        if IS_API_V2:
-            return JwtAuthApiClient(
-                configuration, AIRFLOW_HOST_ROOT, AIRFLOW_USERNAME, AIRFLOW_PASSWORD
-            )
-        configuration.username = AIRFLOW_USERNAME
-        configuration.password = AIRFLOW_PASSWORD
-        return client.ApiClient(configuration=configuration)
-    if AIRFLOW_ACCESS_TOKEN:
-        token_client = client.ApiClient(configuration=configuration)
-        token_client.set_default_header(
-            "Authorization", f"Bearer {AIRFLOW_ACCESS_TOKEN}"
-        )
-        return token_client
+    am_client = core.build_api_client(configuration, AIRFLOW_HOST_ROOT, base)
+    if am_client is not None:
+        return am_client
     raise kopf.PermanentError(
         "No credentials are configured for the auth manager API that serves "
         "roles and users."
