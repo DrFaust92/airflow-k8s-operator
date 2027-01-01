@@ -34,6 +34,17 @@ def _build_variable(name, spec, namespace, logger) -> Variable:
     return Variable(**{k: v for k, v in fields.items() if v is not None})
 
 
+def _with_cleared_fields(variable: Variable) -> Variable:
+    """The PATCH body with an empty description if the spec doesn't set one:
+    Airflow keeps the old value of a missing field. Airflow 2 rejects null."""
+    empty = None if IS_API_V2 else ""
+    # The client model otherwise rejects None.
+    return Variable(
+        **{"description": empty, **variable.to_dict()},
+        _check_type=False,
+    )
+
+
 def _ownership(spec, name, namespace, status, logger, patch=None) -> Ownership:
     return Ownership(
         kind="Variable",
@@ -106,7 +117,11 @@ def reconcile_variable(
         variable = _build_variable(name, spec, namespace, logger)
         try:
             variables_api.patch_variable(
-                variable_key=name, variable=variable, _preload_content=False
+                variable_key=name,
+                variable=_with_cleared_fields(variable)
+                if ownership.created
+                else variable,
+                _preload_content=False,
             )
         except NotFoundException:
             if is_deleting(meta):

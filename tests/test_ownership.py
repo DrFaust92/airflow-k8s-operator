@@ -25,6 +25,7 @@ ADOPTED = {"create_pool": {"name": "p", "adopted": True}}
 @pytest.fixture
 def api(monkeypatch):
     api = MagicMock()
+    api.get_pool.return_value.data = b'{"description": null}'
     api.get_pool.side_effect = MISSING
     monkeypatch.setattr(pools, "pools_api", api)
     return api
@@ -146,6 +147,7 @@ def test_delete_after_a_lost_answer_removes_the_object(api):
 
 def test_adopted_object_is_managed_while_adopt_is_set(api):
     spec = {**SPEC, "adopt": True}
+    api.get_pool.side_effect = None
     pools.reconcile_pool(**_args(spec, status=ADOPTED))
     api.patch_pool.assert_called_once()
     _delete(pools.delete_pool, spec=spec, status=ADOPTED)

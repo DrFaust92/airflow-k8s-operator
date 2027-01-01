@@ -151,7 +151,7 @@ def test_create_user_sends_password_and_records_secret_version(user_api):
         "roles": [{"name": "Viewer"}],
         "password": "s3cret",
     }
-    assert patch.status[users.PASSWORD_VERSION_KEY] == "v1"
+    assert patch.status[users.PASSWORD_VERSION_KEY] == "jane/password@v1"
     # The password must never reach the resource status.
     assert "s3cret" not in str(patch.status)
 
@@ -163,7 +163,10 @@ def test_reconcile_user_omits_password_when_secret_unchanged(user_api):
         namespace="ns",
         logger=logger,
         patch=_patch(),
-        status={"create_user": {"message": "created"}, "passwordSecretVersion": "v1"},
+        status={
+            "create_user": {"message": "created"},
+            "passwordSecretVersion": "jane/password@v1",
+        },
     )
     args, kwargs = user_api.patch_user.call_args
     assert "password" not in args[1]
@@ -183,7 +186,7 @@ def test_reconcile_user_sends_password_when_secret_changed(user_api):
     args, kwargs = user_api.patch_user.call_args
     assert args[1]["password"] == "s3cret"
     assert "password" in kwargs["update_mask"]
-    assert patch.status[users.PASSWORD_VERSION_KEY] == "v1"
+    assert patch.status[users.PASSWORD_VERSION_KEY] == "jane/password@v1"
 
 
 def test_reconcile_user_recreates_with_password_when_missing(user_api):
