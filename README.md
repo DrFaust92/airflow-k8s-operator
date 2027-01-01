@@ -85,14 +85,14 @@ export AIRFLOW_ACCESS_TOKEN=your_access_token
 
 ### AWS (MWAA) Authentication
 
-Use this for Amazon Managed Workflows for Apache Airflow (MWAA). The operator will obtain a short-lived web login token from MWAA and use the returned session cookie to call the Airflow REST API.
+Use this for Amazon Managed Workflows for Apache Airflow (MWAA). The operator will obtain a short-lived web login token from MWAA and use the credential that the login returns to call the Airflow REST API.
 
 Environment variables:
 
 - `USE_AWS_AUTH`: Set to `true` to enable MWAA authentication
 - `AWS_REGION`: AWS region of your MWAA environment (for example, `us-east-1`)
 - `MWAA_ENV_NAME`: Name of the MWAA environment
-- `MWAA_LOGIN_PATH` (optional): Login endpoint path used by MWAA’s web plugin. Defaults to `/pluginsv2/aws_mwaa/login`. Only override if your environment uses a different path.
+- `MWAA_LOGIN_PATH` (optional): Login endpoint path used by MWAA’s web plugin. Defaults to `/aws_mwaa/login` for Airflow 2 and `/pluginsv2/aws_mwaa/login` for Airflow 3. Only override if your environment uses a different path.
 - `AIRFLOW_API_BASE_URL` (optional): API base path. MWAA running Airflow 2.x uses `/api/v1`; Airflow 3.x uses `/api/v2`.
 
 Example:
@@ -107,7 +107,7 @@ export AIRFLOW_API_BASE_URL=/api/v2
 
 IAM requirements:
 
-- Grant the operator’s Kubernetes service account an IAM role (via IRSA) that allows `mwaa:CreateWebLoginToken` for the target MWAA environment.
+- Grant the operator’s Kubernetes service account an IAM role (via IRSA) that allows `airflow:CreateWebLoginToken` for a role in the target MWAA environment.
 
 IRSA service account annotation (EKS):
 
@@ -300,19 +300,23 @@ Values snippet:
 
 ```yaml
 serviceAccount:
-    annotations:
-        eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/airflow-operator-mwaa
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/airflow-operator-mwaa
+
+operator:
+  # Required by the chart; API calls go to the host that the MWAA login returns.
+  airflowHost: https://my-mwaa-env.example.com
 
 env:
-    - name: USE_AWS_AUTH
-        value: "true"
-    - name: AWS_REGION
-        value: "us-east-1"
-    - name: MWAA_ENV_NAME
-        value: "my-mwaa-env"
-    # Uncomment for Airflow 3 on MWAA
-    # - name: AIRFLOW_API_BASE_URL
-    #   value: "/api/v2"
+  - name: USE_AWS_AUTH
+    value: "true"
+  - name: AWS_REGION
+    value: "us-east-1"
+  - name: MWAA_ENV_NAME
+    value: "my-mwaa-env"
+  # Uncomment for Airflow 3 on MWAA
+  # - name: AIRFLOW_API_BASE_URL
+  #   value: "/api/v2"
 ```
 
 Install with Helm using your values file:
@@ -332,9 +336,9 @@ Required IAM policy example (attach to the IRSA role):
         {
             "Effect": "Allow",
             "Action": [
-                "mwaa:CreateWebLoginToken"
+                "airflow:CreateWebLoginToken"
             ],
-            "Resource": "arn:aws:mwaa:us-east-1:123456789012:environment/my-mwaa-env"
+            "Resource": "arn:aws:airflow:us-east-1:123456789012:role/my-mwaa-env/Admin"
         }
     ]
 }

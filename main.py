@@ -11,6 +11,12 @@ import resources.roles  # noqa: F401
 import resources.users  # noqa: F401
 import resources.variables  # noqa: F401
 
+# Seconds to wait between retries of a failed Kubernetes API request, about 11
+# minutes in total. kopf ends a resource's timer for good when the retries run
+# out, and its default gives up after 54 seconds, which a control plane upgrade
+# can exceed. The list is finite because kopf also retries a 403.
+API_ERROR_BACKOFFS = (1, 1, 2, 3, 5, 8, 13, 21, 30, *(60,) * 10)
+
 # Serving metrics is best-effort: if the port is unavailable, keep the operator
 # running (reconciliation is what matters) rather than crashing at startup.
 try:
@@ -23,6 +29,7 @@ except OSError as e:
 
 @kopf.on.startup()
 def configure(settings: kopf.OperatorSettings, **kwargs):
+    settings.networking.error_backoffs = API_ERROR_BACKOFFS
     # Keep kopf's own bookkeeping in annotations so it does not collide with the
     # structural CRD status schema (which prunes undeclared status fields). This
     # leaves ``status`` for the operator's user-facing phase/message.
@@ -36,5 +43,7 @@ def configure(settings: kopf.OperatorSettings, **kwargs):
 
 
 @kopf.on.probe(id="now")
-def get_current_timestamp(**kwargs):
+async def get_current_timestamp(**kwargs):
+    # async, so it runs on the event loop: a sync probe waits behind every queued
+    # Airflow call in the handler thread pool and misses the liveness timeout.
     return datetime.datetime.now(datetime.timezone.utc).isoformat()

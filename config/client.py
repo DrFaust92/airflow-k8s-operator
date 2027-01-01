@@ -8,7 +8,7 @@ import time
 import airflow_client.client as client
 import requests
 
-from config.api_client import AuthApiClient
+from config.api_client import AuthApiClient, TimeoutApiClient
 from config.base import (
     AIRFLOW_API_BASE_URL,
     AIRFLOW_HOST,
@@ -51,7 +51,8 @@ class JwtAuthApiClient(AuthApiClient):
     The 2.x client only wires HTTP Basic auth, and Airflow 3 requires a JWT
     Bearer token. This client obtains a token from ``{host}/auth/token`` and
     injects it as ``Authorization: Bearer``, refreshing it proactively before
-    expiry and reactively on a 401 (so a token that expires mid-reconcile
+    expiry and reactively when Airflow rejects it (so a token that expires
+    mid-reconcile, or that was signed with a key Airflow has since replaced,
     self-heals within the same handler call).
     """
 
@@ -161,12 +162,12 @@ def build_api_client(configuration, host_root, api_base_url):
         # Airflow 2: HTTP Basic auth against /api/v1.
         configuration.username = AIRFLOW_USERNAME
         configuration.password = AIRFLOW_PASSWORD
-        return client.ApiClient(configuration=configuration)
+        return TimeoutApiClient(configuration=configuration)
     if mode == "token":
         # Static bearer token. The 2.x client's Configuration(access_token=...)
         # is ignored (auth_settings only wires Basic), so set the header
         # explicitly. Works for both /api/v1 and /api/v2.
-        token_client = client.ApiClient(configuration=configuration)
+        token_client = TimeoutApiClient(configuration=configuration)
         token_client.set_default_header(
             "Authorization", f"Bearer {AIRFLOW_ACCESS_TOKEN}"
         )

@@ -24,6 +24,7 @@ import airflow_client.client as client
 import kopf
 
 from config import client as core
+from config.api_client import TimeoutApiClient
 from config.base import (
     AIRFLOW_API_BASE_URL,
     AIRFLOW_AUTH_MANAGER_BASE_URL,
@@ -57,7 +58,7 @@ def get_auth_manager_api_client() -> client.ApiClient:
             )
         configuration.username = core.AIRFLOW_USERNAME
         configuration.password = core.AIRFLOW_PASSWORD
-        return client.ApiClient(configuration=configuration)
+        return TimeoutApiClient(configuration=configuration)
 
     # Same credentials as the core API, against the auth manager base path.
     am_client = core.build_api_client(configuration, AIRFLOW_HOST_ROOT, base)
