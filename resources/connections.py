@@ -1,6 +1,6 @@
 import kopf
 from airflow_client.client.api.connection_api import ConnectionApi
-from airflow_client.client.exceptions import ApiException, NotFoundException
+from airflow_client.client.exceptions import NotFoundException
 from airflow_client.client.model.connection import Connection
 
 from config.base import (
@@ -11,14 +11,8 @@ from config.base import (
 from config.client import api_client
 from config.k8s_secret import resolve_value
 from config.metrics import MANAGED_RESOURCES
-from config.reconcile import (
-    DELETE_MAX_RETRIES,
-    adopt_conflict,
-    adoption_allowed,
-    adoption_denied,
-    owns,
-    track,
-)
+from config.ownership import Ownership, is_deleting, should_create
+from config.reconcile import DELETE_MAX_RETRIES, track
 from resources.schemas import ConnectionSpec
 
 connections_api = ConnectionApi(api_client=api_client)
@@ -55,30 +49,42 @@ def _build_connection(name, spec, namespace, logger) -> Connection:
     return Connection(**{k: v for k, v in fields.items() if v is not None})
 
 
+def _ownership(spec, name, namespace, status, logger, patch=None) -> Ownership:
+    return Ownership(
+        kind="Connection",
+        name=name,
+        handler="create_connection",
+        adopt=ConnectionSpec.model_validate(spec).adopt,
+        namespace=namespace,
+        status=status,
+        logger=logger,
+        patch=patch,
+    )
+
+
+def _create(ownership, spec, name, namespace, logger) -> dict:
+    connection = _build_connection(name, spec, namespace, logger)
+    record = ownership.create(
+        get=lambda: connections_api.get_connection(
+            connection_id=name, _preload_content=False
+        ),
+        post=lambda: connections_api.post_connection(
+            connection, _preload_content=False
+        ),
+        update=lambda: connections_api.patch_connection(
+            connection_id=name, connection=connection, _preload_content=False
+        ),
+    )
+    MANAGED_RESOURCES.labels(resource_type="connection").inc()
+    return record
+
+
 @kopf.on.create("airflow.drfaust92", "v1beta1", "connections")
-def create_connection(spec, name, namespace, logger, patch, **kwargs):
+def create_connection(spec, name, namespace, logger, patch, status=None, **kwargs):
     logger.info(f"Creating Airflow Connection: {name}")
+    ownership = _ownership(spec, name, namespace, status, logger, patch)
     with track("connection", "create", logger, patch=patch):
-        if ConnectionSpec.model_validate(spec).adopt and not adoption_allowed(
-            namespace
-        ):
-            raise adoption_denied("Connection", name, namespace)
-        connection = _build_connection(name, spec, namespace, logger)
-        try:
-            connections_api.post_connection(connection, _preload_content=False)
-        except ApiException as e:
-            if e.status != 409:
-                raise
-            if not ConnectionSpec.model_validate(spec).adopt:
-                raise adopt_conflict("Connection", name) from e
-            # Already exists in Airflow (created out-of-band or re-created CR);
-            # adopt it by patching instead of looping on the conflict.
-            logger.info(f"Connection {name} already exists in Airflow; adopting")
-            connections_api.patch_connection(
-                connection_id=name, connection=connection, _preload_content=False
-            )
-        MANAGED_RESOURCES.labels(resource_type="connection").inc()
-    return {"message": f"Connection {name} created successfully."}
+        return _create(ownership, spec, name, namespace, logger)
 
 
 @kopf.on.resume("airflow.drfaust92", "v1beta1", "connections")
@@ -90,23 +96,38 @@ def create_connection(spec, name, namespace, logger, patch, **kwargs):
     interval=OPERATOR_RECONCILE_INTERVAL,
     initial_delay=OPERATOR_RECONCILE_INTERVAL_DELAY,
 )
-def reconcile_connection(spec, name, namespace, logger, patch, status=None, **kwargs):
+def reconcile_connection(
+    spec,
+    name,
+    namespace,
+    logger,
+    patch,
+    status=None,
+    reason=None,
+    meta=None,
+    **kwargs,
+):
     logger.info(f"Reconciling Airflow Connection: {name}")
-    if not owns(
-        status,
-        "create_connection",
-        ConnectionSpec.model_validate(spec).adopt,
-        namespace,
-    ):
+    ownership = _ownership(spec, name, namespace, status, logger, patch)
+    if should_create(ownership, reason):
+        with track("connection", "create", logger, patch=patch):
+            patch.status["create_connection"] = _create(
+                ownership, spec, name, namespace, logger
+            )
+        return None
+    if not ownership.exists:
         logger.info(f"Connection {name} is not managed by this resource; skipping")
         return None
     with track("connection", "update", logger, patch=patch):
+        ownership.check()
         connection = _build_connection(name, spec, namespace, logger)
         try:
             connections_api.patch_connection(
                 connection_id=name, connection=connection, _preload_content=False
             )
         except NotFoundException:
+            if is_deleting(meta):
+                return None
             logger.info(f"Connection {name} missing in Airflow; recreating")
             connections_api.post_connection(connection, _preload_content=False)
     return {"message": f"Connection {name} reconciled successfully."}
@@ -119,14 +140,12 @@ def delete_connection(spec, name, namespace, logger, retry=0, status=None, **kwa
     # retries caps how long a failing delete blocks: after DELETE_MAX_RETRIES
     # attempts kopf gives up and releases the finalizer instead of wedging the
     # resource forever. The final attempt emits a Warning event + metric.
-    if not owns(
-        status,
-        "create_connection",
-        ConnectionSpec.model_validate(spec).adopt,
-        namespace,
-    ):
+    #
+    # Returns nothing: with a result to store, kopf skips its re-check of a
+    # resource whose timer is still running, and it stays in Terminating.
+    if _ownership(spec, name, namespace, status, logger).deletable_name() is None:
         logger.info(f"Connection {name} is not managed by this resource; leaving it")
-        return {"message": f"Connection {name} left in Airflow (not managed)."}
+        return
     logger.info(f"Deleting Airflow Connection: {name}")
     with track(
         "connection",
@@ -143,4 +162,3 @@ def delete_connection(spec, name, namespace, logger, retry=0, status=None, **kwa
         except NotFoundException:
             logger.info(f"Connection {name} already absent in Airflow")
         MANAGED_RESOURCES.labels(resource_type="connection").dec()
-    return {"message": f"Connection {name} deleted successfully."}

@@ -2,7 +2,7 @@ import hashlib
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import DEFAULT, MagicMock
 
 import kopf
 import pytest
@@ -38,6 +38,7 @@ def _patch():
 
 def test_create_connection_posts_and_marks_synced(monkeypatch):
     api = MagicMock()
+    api.get_connection.side_effect = NotFoundException(status=404, reason="Not Found")
     monkeypatch.setattr(connections, "connections_api", api)
     patch = _patch()
 
@@ -52,6 +53,7 @@ def test_create_connection_posts_and_marks_synced(monkeypatch):
 
 def test_create_connection_failure_raises_and_marks_error(monkeypatch):
     api = MagicMock()
+    api.get_connection.side_effect = NotFoundException(status=404, reason="Not Found")
     api.post_connection.side_effect = ApiException(status=500, reason="boom")
     monkeypatch.setattr(connections, "connections_api", api)
     patch = _patch()
@@ -67,6 +69,10 @@ def test_create_connection_conflict_without_adopt_is_permanent(monkeypatch):
     # An object that already exists in Airflow is someone else's (another
     # namespace's resource, or created by hand) unless spec.adopt says so.
     api = MagicMock()
+    api.get_connection.side_effect = [
+        NotFoundException(status=404, reason="Not Found"),
+        DEFAULT,
+    ]
     api.post_connection.side_effect = ApiException(status=409, reason="exists")
     monkeypatch.setattr(connections, "connections_api", api)
     patch = _patch()
@@ -133,7 +139,10 @@ def test_create_variable_posts_when_key_is_free(monkeypatch):
 def test_create_variable_conflict_without_adopt_is_permanent(monkeypatch):
     api = MagicMock()
     # Free on the pre-check, taken by the time of the POST (Airflow 3 409s).
-    api.get_variable.side_effect = NotFoundException(status=404, reason="Not Found")
+    api.get_variable.side_effect = [
+        NotFoundException(status=404, reason="Not Found"),
+        DEFAULT,
+    ]
     api.post_variables.side_effect = ApiException(status=409, reason="exists")
     monkeypatch.setattr(variables, "variables_api", api)
 
@@ -146,6 +155,10 @@ def test_create_variable_conflict_without_adopt_is_permanent(monkeypatch):
 
 def test_create_pool_conflict_without_adopt_is_permanent(monkeypatch):
     api = MagicMock()
+    api.get_pool.side_effect = [
+        NotFoundException(status=404, reason="Not Found"),
+        DEFAULT,
+    ]
     api.post_pool.side_effect = ApiException(status=409, reason="exists")
     monkeypatch.setattr(pools, "pools_api", api)
 
@@ -158,6 +171,10 @@ def test_create_pool_conflict_without_adopt_is_permanent(monkeypatch):
 
 def test_create_connection_adopts_on_conflict(monkeypatch):
     api = MagicMock()
+    api.get_connection.side_effect = [
+        NotFoundException(status=404, reason="Not Found"),
+        DEFAULT,
+    ]
     api.post_connection.side_effect = ApiException(status=409, reason="exists")
     monkeypatch.setattr(connections, "connections_api", api)
     patch = _patch()
@@ -178,6 +195,7 @@ def test_create_connection_adopts_on_conflict(monkeypatch):
 
 def test_create_connection_bad_request_is_permanent(monkeypatch):
     api = MagicMock()
+    api.get_connection.side_effect = NotFoundException(status=404, reason="Not Found")
     api.post_connection.side_effect = ApiException(status=400, reason="bad spec")
     monkeypatch.setattr(connections, "connections_api", api)
 

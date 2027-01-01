@@ -5,6 +5,3 @@ metadata:
   # namespace: default
 spec:
   value: "unreachable-backend"
-  # Owned from the start, so the delete handler really calls Airflow (and
-  # gives up) even though create never reached the backend.
-  adopt: true

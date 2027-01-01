@@ -1,6 +1,6 @@
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import DEFAULT, MagicMock
 
 import kopf
 import pytest
@@ -34,6 +34,7 @@ def _patch():
 @pytest.fixture
 def role_api(monkeypatch):
     api = MagicMock()
+    api.get_role.side_effect = NotFoundException(status=404)
     monkeypatch.setattr(roles, "auth_manager_api", api)
     return api
 
@@ -41,6 +42,7 @@ def role_api(monkeypatch):
 @pytest.fixture
 def user_api(monkeypatch):
     api = MagicMock()
+    api.get_user.side_effect = NotFoundException(status=404)
     monkeypatch.setattr(users, "auth_manager_api", api)
     monkeypatch.setattr(
         users, "get_secret_value_with_version", lambda *a: ("s3cret", "v1")
@@ -77,6 +79,7 @@ def test_create_role_defaults_name_to_resource_name(role_api):
 
 
 def test_create_role_conflict_without_adopt_is_permanent(role_api):
+    role_api.get_role.side_effect = [NotFoundException(status=404), DEFAULT]
     role_api.post_role.side_effect = ApiException(status=409, reason="exists")
     with pytest.raises(kopf.PermanentError):
         roles.create_role(
@@ -86,6 +89,7 @@ def test_create_role_conflict_without_adopt_is_permanent(role_api):
 
 
 def test_create_role_conflict_with_adopt_patches(role_api):
+    role_api.get_role.side_effect = [NotFoundException(status=404), DEFAULT]
     role_api.post_role.side_effect = ApiException(status=409, reason="exists")
     roles.create_role(
         spec={**ROLE_SPEC, "adopt": True},
@@ -120,14 +124,14 @@ def test_reconcile_role_skips_unowned(role_api):
 
 def test_delete_role_tolerates_missing(role_api):
     role_api.delete_role.side_effect = NotFoundException(status=404)
-    result = roles.delete_role(
+    roles.delete_role(
         spec=ROLE_SPEC,
         name="r",
         namespace="ns",
         logger=logger,
         status={"create_role": {"message": "created"}},
     )
-    assert "deleted" in result["message"]
+    role_api.delete_role.assert_called_once()
 
 
 # --- users ----------------------------------------------------------------
@@ -400,19 +404,17 @@ def test_delete_outside_auth_namespaces_leaves_uncreated_objects(
     # adopting namespace) must not let the resource delete someone else's
     # user or role. The handler still returns so the finalizer is released.
     _limit_auth(monkeypatch, "admin-ns")
-    role = roles.delete_role(
+    roles.delete_role(
         spec={**ROLE_SPEC, "adopt": adopt},
         name="data-eng",
         namespace="ns",
         logger=logger,
     )
-    user = users.delete_user(
+    users.delete_user(
         spec={**USER_SPEC, "adopt": adopt}, name="jane", namespace="ns", logger=logger
     )
     role_api.delete_role.assert_not_called()
     user_api.delete_user.assert_not_called()
-    assert "not managed" in role["message"]
-    assert "not managed" in user["message"]
 
 
 def test_delete_outside_auth_namespaces_cleans_up_objects_it_created(

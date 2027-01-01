@@ -25,12 +25,22 @@ def test_delete_gives_up_when_backend_unreachable():
 
         # Create is attempted (and fails against the unreachable backend), but
         # kopf still attaches the finalizer because a delete handler exists.
-        # spec.adopt makes the resource own its Airflow object without a
-        # successful create; otherwise delete would rightly skip Airflow.
         subprocess.run(
             f"kubectl apply -f {TEST_PATH}/variable-giveup.yaml", shell=True, check=True
         )
         time.sleep(5)
+
+        # Record a successful create, as if Airflow went down afterwards;
+        # otherwise delete would rightly skip Airflow.
+        subprocess.run(
+            [
+                *("kubectl", "patch", "-f", f"{TEST_PATH}/variable-giveup.yaml"),
+                *("--subresource=status", "--type=merge", "-p"),
+                '{"status": {"create_variable": '
+                '{"name": "giveup-variable", "adopted": false}}}',
+            ],
+            check=True,
+        )
 
         # Delete blocks on the finalizer while the delete handler keeps failing;
         # after DELETE_MAX_RETRIES kopf gives up and releases it. If give-up were
