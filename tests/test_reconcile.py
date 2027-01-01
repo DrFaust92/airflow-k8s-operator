@@ -8,8 +8,10 @@ from airflow_client.client.exceptions import (
     ForbiddenException,
     UnauthorizedException,
 )
+from botocore.exceptions import ClientError
 from prometheus_client import REGISTRY
 
+from config import reconcile
 from config.reconcile import track
 
 logger = logging.getLogger("test")
@@ -235,3 +237,11 @@ def test_airflow2_string_detail_not_in_status():
         with track("unittest", "create", logger, patch=patch):
             raise ApiException(http_resp=resp)
     assert patch.status["message"] == "create failed: HTTP 400 Bad Request"
+
+
+def test_s3_error_shows_only_operation_and_code():
+    error = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "User: some-role may not"}},
+        "GetObject",
+    )
+    assert reconcile._describe(error) == "S3 GetObject failed: AccessDenied"

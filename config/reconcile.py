@@ -163,6 +163,12 @@ def _describe(exc: Exception) -> str:
     """
     status = getattr(exc, "status", None)
     if status is None:
+        # boto3's ClientError. Its message names the operator's IAM role.
+        error = getattr(exc, "response", None)
+        if isinstance(error, dict) and "Error" in error:
+            code = (error["Error"] or {}).get("Code") or "unknown error"
+            operation = getattr(exc, "operation_name", None) or "request"
+            return f"S3 {operation} failed: {code}"
         return str(exc)
     reason = getattr(exc, "reason", None)
     summary = f"HTTP {status} {reason}" if reason else f"HTTP {status}"
