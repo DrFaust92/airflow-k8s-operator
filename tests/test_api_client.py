@@ -5,9 +5,12 @@ from unittest.mock import MagicMock
 
 import airflow_client.client as client
 import pytest
-from airflow_client.client.exceptions import UnauthorizedException
+from airflow_client.client.exceptions import (
+    ForbiddenException,
+    UnauthorizedException,
+)
 
-from config.api_client import AuthApiClient
+from config.api_client import REQUEST_TIMEOUT, AuthApiClient, TimeoutApiClient
 from config.client import JwtAuthApiClient
 
 CONF = client.Configuration(host="http://airflow:8080/api/v2")
@@ -145,12 +148,68 @@ def test_aws_header_and_host(aws, sent):
     api.call_api("/x", "GET")
     for c in sent:
         assert c.header_params == {
-            "Authorization": "Bearer sess",
+            "Cookie": "session=sess",
             "Content-Type": "application/json",
         }
         assert c._host == "https://mwaa.example/api/v1"
     # Cached: one token fetch for both calls.
     aws.get_token_info.assert_called_once()
+
+
+def test_aws_airflow_3_sends_bearer(monkeypatch, aws, sent):
+    monkeypatch.setattr(aws, "IS_API_V2", True)
+    aws.AWSAuthApiClient(CONF, "eu-west-1", "prod", "/l", None).call_api("/x", "GET")
+    assert sent[0].header_params["Authorization"] == "Bearer sess"
+    assert "Cookie" not in sent[0].header_params
+
+
+def _forbidden(body):
+    exc = ForbiddenException(status=403, reason="Forbidden")
+    exc.body = body
+    return exc
+
+
+def test_jwt_refreshed_after_signing_key_change(monkeypatch):
+    tokens = iter(["t1", "t2"])
+    monkeypatch.setattr(
+        "config.client.requests.post",
+        lambda *a, **kw: MagicMock(json=lambda: {"access_token": next(tokens)}),
+    )
+    parent = MagicMock(
+        side_effect=[_forbidden(b'{"detail":"Invalid JWT token"}'), "ok"]
+    )
+    monkeypatch.setattr(client.ApiClient, "call_api", parent)
+    jwt = JwtAuthApiClient(CONF, "http://airflow:8080", "u", "p")
+    assert jwt.call_api("/x", "GET") == "ok"
+    assert parent.call_args.kwargs["header_params"]["Authorization"] == "Bearer t2"
+
+
+@pytest.mark.parametrize("body", [b'{"detail":"Forbidden"}', None])
+def test_jwt_not_refreshed_on_ordinary_403(monkeypatch, body):
+    post = MagicMock(return_value=MagicMock(json=lambda: {"access_token": "t"}))
+    monkeypatch.setattr("config.client.requests.post", post)
+    parent = MagicMock(side_effect=_forbidden(body))
+    monkeypatch.setattr(client.ApiClient, "call_api", parent)
+    with pytest.raises(ForbiddenException):
+        JwtAuthApiClient(CONF, "http://airflow:8080", "u", "p").call_api("/x", "GET")
+    assert parent.call_count == 1
+    post.assert_called_once()
+
+
+def test_every_client_sets_a_timeout(sent):
+    TimeoutApiClient(CONF).call_api("/x", "GET")
+    StaticAuth(CONF).call_api("/x", "GET", _request_timeout=None)
+    TimeoutApiClient(CONF).call_api("/x", "GET", _request_timeout=7)
+    assert [c._request_timeout for c in sent] == [REQUEST_TIMEOUT, REQUEST_TIMEOUT, 7]
+
+
+@pytest.mark.parametrize("mode", ["basic", "token"])
+def test_plain_auth_modes_set_a_timeout(monkeypatch, mode):
+    import config.client as core
+
+    monkeypatch.setattr(core, "auth_mode", lambda: mode)
+    built = core.build_api_client(CONF, "http://airflow:8080", "/api/v1")
+    assert isinstance(built, TimeoutApiClient)
 
 
 @pytest.fixture

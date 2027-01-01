@@ -6,14 +6,22 @@ import boto3
 import requests
 
 from config.api_client import AuthApiClient
-from config.base import AIRFLOW_API_BASE_URL
+from config.base import AIRFLOW_API_BASE_URL, IS_API_V2
 from config.metrics import AUTH_FAILURES
 
 logger = logging.getLogger(__name__)
 
 AWS_REGION = os.getenv("AWS_REGION")
 MWAA_ENV_NAME = os.getenv("MWAA_ENV_NAME")
-MWAA_LOGIN_PATH = os.getenv("MWAA_LOGIN_PATH", "/pluginsv2/aws_mwaa/login")
+# MWAA logs in differently per Airflow version: Airflow 3 returns a JWT in the
+# _token cookie, sent as a Bearer header; Airflow 2 returns a web session in the
+# session cookie, sent back as that cookie.
+# https://docs.aws.amazon.com/mwaa/latest/userguide/access-mwaa-apache-airflow-rest-api.html
+MWAA_LOGIN_PATH = os.getenv(
+    "MWAA_LOGIN_PATH",
+    "/pluginsv2/aws_mwaa/login" if IS_API_V2 else "/aws_mwaa/login",
+)
+SESSION_COOKIE = "_token" if IS_API_V2 else "session"
 
 if not AWS_REGION or not MWAA_ENV_NAME:
     raise RuntimeError(
@@ -70,11 +78,11 @@ def get_token_info(region, env_name, login_path):
         raise RuntimeError(
             f"MWAA login at {login_url} failed: HTTP {response.status_code}"
         )
-    session_token = response.cookies.get("_token")
+    session_token = response.cookies.get(SESSION_COOKIE)
     if not session_token:
         raise RuntimeError(
             f"MWAA login at {login_url} returned HTTP 200 without the "
-            "'_token' session cookie"
+            f"{SESSION_COOKIE!r} session cookie"
         )
     return (f"https://{web_server_host_name}", session_token, expires_in)
 
@@ -143,10 +151,12 @@ class AWSAuthApiClient(AuthApiClient):
             self._credentials = refreshed
             # expires_in is in seconds, compute absolute expiration time
             self._token_expires_at = time.time() + refreshed[2]
-        return {
-            "Authorization": f"Bearer {self._credentials[1]}",
-            "Content-Type": "application/json",
-        }
+        token = self._credentials[1]
+        if IS_API_V2:
+            auth = {"Authorization": f"Bearer {token}"}
+        else:
+            auth = {"Cookie": f"{SESSION_COOKIE}={token}"}
+        return {**auth, "Content-Type": "application/json"}
 
     def _request_host(self, host):
         # Ensure the call targets the MWAA web server + API base path.

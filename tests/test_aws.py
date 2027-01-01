@@ -95,7 +95,7 @@ def test_missing_session_cookie(monkeypatch, aws):
     resp = MagicMock(status_code=200)
     resp.cookies.get.return_value = None
     _login(monkeypatch, aws, return_value=resp)
-    with pytest.raises(RuntimeError, match="_token"):
+    with pytest.raises(RuntimeError, match="'session'"):
         aws.get_token_info("eu-west-1", "prod", "/login")
 
 
