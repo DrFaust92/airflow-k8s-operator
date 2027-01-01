@@ -14,9 +14,16 @@ spec:
       {{- include "airflow-k8s-operator.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with .Values.podAnnotations }}
+      {{- $secret := include (print $.Template.BasePath "/secret.yaml") . | trim }}
+      {{- if or .Values.podAnnotations $secret }}
       annotations:
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if $secret }}
+        # Restarts the pod when the Secret created by this chart changes.
+        checksum/secret: {{ $secret | sha256sum }}
+        {{- end }}
       {{- end }}
       labels:
         {{- include "airflow-k8s-operator.labels" . | nindent 8 }}
@@ -67,6 +74,8 @@ spec:
           env:
             - name: AIRFLOW_HOST
               value: {{ tpl .Values.operator.airflowHost . | quote }}
+            - name: METRICS_PORT
+              value: {{ .Values.metricsPort | quote }}
             {{- if .Values.operator.dagsUri }}
             - name: AIRFLOW_DAGS_URI
               value: {{ tpl .Values.operator.dagsUri . | quote }}
