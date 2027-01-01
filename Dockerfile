@@ -44,8 +44,11 @@ COPY --from=build /app /app
 
 ENV PATH="/app/.venv/bin:/usr/local/bin:/usr/bin:/bin" \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    USER=nonroot
 
+# kopf identifies itself by user name, and uid 999 has no passwd entry in the
+# distroless base, so USER above is what keeps it from failing at startup.
 # Numeric uid/gid matching the chart's securityContext (runAsUser/runAsGroup 999).
 USER 999:999
 
