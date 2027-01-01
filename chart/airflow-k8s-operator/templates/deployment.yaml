@@ -80,6 +80,10 @@ spec:
             - name: AIRFLOW_DAGS_URI
               value: {{ tpl .Values.operator.dagsUri . | quote }}
             {{- end }}
+            {{- if .Values.operator.dagsFolder }}
+            - name: AIRFLOW_DAGS_FOLDER
+              value: {{ tpl .Values.operator.dagsFolder . | quote }}
+            {{- end }}
             - name: AIRFLOW_ADOPT_NAMESPACES
               value: {{ .Values.operator.adoptNamespaces | default (list .Release.Namespace) | join "," | quote }}
             {{- with .Values.operator.authNamespaces }}

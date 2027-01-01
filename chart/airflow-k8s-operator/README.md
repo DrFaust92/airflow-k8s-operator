@@ -45,6 +45,7 @@ A Helm chart for Kubernetes Airflow Operator
 | operator.basicAuthSecret.secretName | string | `"airflow-basic-auth"` | name of the basic auth secret |
 | operator.basicAuthSecret.username | string | `""` | username to store in the created secret (required when create is true) |
 | operator.basicAuthSecret.usernameKey | string | `"AIRFLOW_USERNAME"` | key name for username in the secret |
+| operator.dagsFolder | string | `""` | path where Airflow sees the files uploaded to dagsUri (e.g. /opt/airflow/dags). When set, a Dag resource manages a DAG only if Airflow loaded it from exactly its uploaded file; otherwise a file with the same name in another folder matches too. |
 | operator.dagsSourcePrefixes | list | `[]` | gs:// or s3:// prefixes that Dag spec.source.objectRef may copy from (e.g. gs://staging-bucket/dags/). objectRef reads with the operator's credentials, so it is denied when this is empty. |
 | operator.dagsUri | string | `""` | destination for DAG uploads (spec.source): gs://bucket/prefix, s3://bucket/prefix, or file:///path (e.g. a PVC added via volumes/volumeMounts). Empty disables DAG upload; Dag resources then adopt existing DAGs only. |
 | operator.livenessProbeAddress | string | `"http://0.0.0.0:{{ .Values.port }}/healthz"` | liveness probe address for the operator |

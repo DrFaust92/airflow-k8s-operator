@@ -1,6 +1,12 @@
 import hashlib
+import io
 import json
 import logging
+import socket
+import sys
+import threading
+import time
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, MagicMock
 
@@ -1117,3 +1123,62 @@ def test_sourced_delete_keeps_record_loaded_from_another_file(monkeypatch):
 def test_packaged_dag_fileloc_inside_zip_counts_as_own_file():
     assert dags._defined_by("/dags/my_dag.zip/my_dag.py", "my_dag.zip")
     assert not dags._defined_by("/dags/other.zip/my_dag.py", "my_dag.zip")
+
+
+def test_damaged_zip_is_rejected():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("d.py", "x = 1")
+    with pytest.raises(kopf.PermanentError, match="zip"):
+        dags._prepare(buf.getvalue()[:-30], "d", "m")
+
+
+@pytest.mark.parametrize(
+    "fileloc, folder, expected",
+    [
+        ("/opt/airflow/dags/d.py", None, True),
+        ("/opt/airflow/dags/team/d.py", None, True),
+        ("/opt/airflow/dags/d.py", "/opt/airflow/dags/", True),
+        ("/opt/airflow/dags/team/d.py", "/opt/airflow/dags", False),
+        ("/opt/airflow/dags/d.py", "/opt/airflow/dags/team", False),
+    ],
+)
+def test_dags_folder_checks_the_whole_path(monkeypatch, fileloc, folder, expected):
+    monkeypatch.delenv("AIRFLOW_DAGS_FOLDER", raising=False)
+    if folder:
+        monkeypatch.setenv("AIRFLOW_DAGS_FOLDER", folder)
+    assert dags._defined_by(fileloc, "d.py") is expected
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS needs Linux")
+def test_source_that_needs_too_much_memory_is_rejected():
+    source = b"".join(b"a%d=%d\n" % (i, i) for i in range(400_000))
+    with pytest.raises(kopf.PermanentError, match="too large or complex"):
+        dags._prepare(source, "d", "m")
+
+
+@pytest.mark.parametrize(
+    "head", [b"HTTP/1.1 200 OK\r\n\r\n", b"HTTP/1.1 200 OK\r\nX: "]
+)
+def test_url_deadline_ends_a_slow_download(monkeypatch, head):
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        conn, _ = server.accept()
+        with conn:
+            conn.recv(4096)
+            try:
+                conn.sendall(head)
+                for _ in range(100):
+                    conn.sendall(b"x")
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+    threading.Thread(target=drip, daemon=True).start()
+    monkeypatch.setattr(dags, "_URL_DEADLINE", 0.5)
+    monkeypatch.setattr(dags, "_resolve", lambda host, port: "127.0.0.1")
+    start = time.monotonic()
+    with pytest.raises(kopf.TemporaryError, match="took longer"):
+        dags._fetch_url(f"http://example.test:{server.getsockname()[1]}/d.py")
+    assert time.monotonic() - start < 5
