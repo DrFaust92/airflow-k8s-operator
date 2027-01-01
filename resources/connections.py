@@ -17,6 +17,10 @@ from resources.schemas import ConnectionSpec
 
 connections_api = ConnectionApi(api_client=api_client)
 
+# Airflow keeps the old value of a field that is missing from a PATCH; null clears
+# it. The password is not here because Airflow ignores an empty one.
+_CLEARABLE = ("description", "host", "login", "port", "schema", "extra")
+
 
 def _build_connection(name, spec, namespace, logger) -> Connection:
     parsed = ConnectionSpec.model_validate(spec)
@@ -47,6 +51,19 @@ def _build_connection(name, spec, namespace, logger) -> Connection:
     # The airflow client model rejects None for optional str fields, so only
     # pass the fields that are actually set.
     return Connection(**{k: v for k, v in fields.items() if v is not None})
+
+
+def _with_cleared_fields(connection: Connection) -> Connection:
+    """The PATCH body with null for every optional field the spec doesn't set."""
+    fields = {**dict.fromkeys(_CLEARABLE), **connection.to_dict()}
+    # The client model otherwise rejects None.
+    return Connection(**fields, _check_type=False)
+
+
+def _password_removed(old, spec) -> bool:
+    return bool(((old or {}).get("spec") or {}).get("password")) and not spec.get(
+        "password"
+    )
 
 
 def _ownership(spec, name, namespace, status, logger, patch=None) -> Ownership:
@@ -105,6 +122,7 @@ def reconcile_connection(
     status=None,
     reason=None,
     meta=None,
+    old=None,
     **kwargs,
 ):
     logger.info(f"Reconciling Airflow Connection: {name}")
@@ -122,9 +140,23 @@ def reconcile_connection(
         ownership.check()
         connection = _build_connection(name, spec, namespace, logger)
         try:
-            connections_api.patch_connection(
-                connection_id=name, connection=connection, _preload_content=False
-            )
+            if ownership.created and _password_removed(old, spec):
+                # Airflow has no call that clears a password.
+                logger.info(f"Password removed from Connection {name}; recreating")
+                connections_api.delete_connection(
+                    connection_id=name, _preload_content=False
+                )
+                connections_api.post_connection(connection, _preload_content=False)
+            elif ownership.created:
+                connections_api.patch_connection(
+                    connection_id=name,
+                    connection=_with_cleared_fields(connection),
+                    _preload_content=False,
+                )
+            else:
+                connections_api.patch_connection(
+                    connection_id=name, connection=connection, _preload_content=False
+                )
         except NotFoundException:
             if is_deleting(meta):
                 return None

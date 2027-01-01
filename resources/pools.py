@@ -1,3 +1,5 @@
+import json
+
 import kopf
 from airflow_client.client.api.pool_api import PoolApi
 from airflow_client.client.exceptions import NotFoundException
@@ -31,6 +33,21 @@ def _build_pool(name, spec) -> Pool:
     return Pool(**{k: v for k, v in fields.items() if v is not None})
 
 
+def _patch_pool(name, pool: Pool, created: bool):
+    """Update the pool, always sending a description: Airflow 2 keeps the old one
+    if it is missing, and Airflow 3 rejects the request. Without one in the spec,
+    clear it on a pool this resource created and keep it on an adopted one."""
+    body = pool.to_dict()
+    if "description" not in body:
+        body["description"] = None
+        if not created:
+            current = pools_api.get_pool(pool_name=name, _preload_content=False)
+            body["description"] = json.loads(current.data).get("description")
+    # The client model otherwise rejects None.
+    pool = Pool(**body, _check_type=False)
+    pools_api.patch_pool(pool_name=name, pool=pool, _preload_content=False)
+
+
 def _ownership(spec, name, namespace, status, logger, patch=None) -> Ownership:
     return Ownership(
         kind="Pool",
@@ -49,9 +66,7 @@ def _create(ownership, spec, name, namespace, logger) -> dict:
     record = ownership.create(
         get=lambda: pools_api.get_pool(pool_name=name, _preload_content=False),
         post=lambda: pools_api.post_pool(pool, _preload_content=False),
-        update=lambda: pools_api.patch_pool(
-            pool_name=name, pool=pool, _preload_content=False
-        ),
+        update=lambda: _patch_pool(name, pool, created=False),
     )
     MANAGED_RESOURCES.labels(resource_type="pool").inc()
     return record
@@ -100,7 +115,7 @@ def reconcile_pool(
         ownership.check()
         pool = _build_pool(name, spec)
         try:
-            pools_api.patch_pool(pool_name=name, pool=pool, _preload_content=False)
+            _patch_pool(name, pool, ownership.created)
         except NotFoundException:
             if is_deleting(meta):
                 return None

@@ -20,8 +20,8 @@ auth_manager_api = AuthManagerApi()
 
 _RESOURCE = ("airflow.drfaust92", "v1beta1", "airflowusers")
 
-# status key holding the resourceVersion of the password Secret last sent to
-# Airflow. Only the version is kept: never the password or a hash of it.
+# status key naming the password Secret's key and resourceVersion last sent to
+# Airflow. Only those are kept: never the password or a hash of it.
 PASSWORD_VERSION_KEY = "passwordSecretVersion"
 
 _PROFILE_FIELDS = ["email", "first_name", "last_name", "roles"]
@@ -43,7 +43,8 @@ def _build_user(username, parsed: AirflowUserSpec) -> dict:
 
 def _password(parsed: AirflowUserSpec, namespace) -> tuple[str, str]:
     ref = parsed.password_secret_ref
-    return get_secret_value_with_version(ref.name, ref.key, namespace)
+    password, version = get_secret_value_with_version(ref.name, ref.key, namespace)
+    return password, f"{ref.name}/{ref.key}@{version}"
 
 
 def _ownership(spec, username, namespace, status, logger, patch=None) -> Ownership:
@@ -147,8 +148,14 @@ def reconcile_user(
             raise auth_resources_denied("User", username, namespace)
         ownership.check()
         parsed = AirflowUserSpec.model_validate(spec)
-        password, version = _password(parsed, namespace)
         user = _build_user(username, parsed)
+        try:
+            password, version = _password(parsed, namespace)
+        except Exception:
+            # Still apply the rest, such as a role taken away from the user.
+            with contextlib.suppress(NotFoundException):
+                auth_manager_api.patch_user(username, user, update_mask=_PROFILE_FIELDS)
+            raise
         try:
             if version != (status or {}).get(PASSWORD_VERSION_KEY):
                 logger.info(f"Password Secret for user {username} changed; updating")

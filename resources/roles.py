@@ -15,6 +15,9 @@ from resources.schemas import AirflowRoleSpec
 
 auth_manager_api = AuthManagerApi()
 
+# status key: the permissions this resource granted to the role.
+GRANTED_KEY = "grantedPermissions"
+
 _RESOURCE = ("airflow.drfaust92", "v1beta1", "airflowroles")
 
 
@@ -33,6 +36,33 @@ def _build_role(role_name, spec) -> dict:
     }
 
 
+def _permissions(role) -> set[str]:
+    return {
+        f"{a['action']['name']} on {a['resource']['name']}"
+        for a in (role or {}).get("actions") or []
+    }
+
+
+def _check_revoked(role_name, role, status, patch):
+    """Report permissions that were removed from the spec but are still granted.
+
+    Some Airflow releases only add permissions when a role is updated. Only
+    permissions this resource granted are checked, because Airflow and DAG
+    access_control add others.
+    """
+    wanted = _permissions(role)
+    removed = set((status or {}).get(GRANTED_KEY) or []) - wanted
+    kept = set()
+    if removed:
+        kept = removed & _permissions(auth_manager_api.get_role(role_name))
+    patch.status[GRANTED_KEY] = sorted(wanted | kept)
+    if kept:
+        raise kopf.PermanentError(
+            f"Airflow did not revoke {', '.join(sorted(kept))} from Role {role_name}; "
+            f"remove it in Airflow, or delete this resource and create it again"
+        )
+
+
 def _ownership(spec, role_name, namespace, status, logger, patch=None) -> Ownership:
     return Ownership(
         kind="Role",
@@ -47,7 +77,7 @@ def _ownership(spec, role_name, namespace, status, logger, patch=None) -> Owners
     )
 
 
-def _create(ownership, spec, role_name, namespace) -> dict:
+def _create(ownership, spec, role_name, namespace, patch) -> dict:
     if not auth_resources_allowed(namespace):
         raise auth_resources_denied("Role", role_name, namespace)
     role = _build_role(role_name, spec)
@@ -56,6 +86,7 @@ def _create(ownership, spec, role_name, namespace) -> dict:
         post=lambda: auth_manager_api.post_role(role),
         update=lambda: auth_manager_api.patch_role(role_name, role),
     )
+    patch.status[GRANTED_KEY] = sorted(_permissions(role))
     MANAGED_RESOURCES.labels(resource_type="role").inc()
     return record
 
@@ -66,7 +97,7 @@ def create_role(spec, name, namespace, logger, patch, status=None, **kwargs):
     logger.info(f"Creating Airflow Role: {role_name}")
     ownership = _ownership(spec, role_name, namespace, status, logger, patch)
     with track("role", "create", logger, patch=patch):
-        return _create(ownership, spec, role_name, namespace)
+        return _create(ownership, spec, role_name, namespace, patch)
 
 
 @kopf.on.resume(*_RESOURCE)
@@ -92,7 +123,9 @@ def reconcile_role(
     ownership = _ownership(spec, role_name, namespace, status, logger, patch)
     if should_create(ownership, reason):
         with track("role", "create", logger, patch=patch):
-            patch.status["create_role"] = _create(ownership, spec, role_name, namespace)
+            patch.status["create_role"] = _create(
+                ownership, spec, role_name, namespace, patch
+            )
         return None
     if not ownership.exists:
         logger.info(f"Role {role_name} is not managed by this resource; skipping")
@@ -109,6 +142,7 @@ def reconcile_role(
                 return None
             logger.info(f"Role {role_name} missing in Airflow; recreating")
             auth_manager_api.post_role(role)
+        _check_revoked(role_name, role, status, patch)
     return {"message": f"Role {role_name} reconciled successfully."}
 
 

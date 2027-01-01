@@ -147,6 +147,12 @@ class Ownership:
         if self._adopted and not adoption_allowed(self.namespace):
             raise adoption_denied(self.kind, self.name, self.namespace)
 
+    @property
+    def created(self) -> bool:
+        """Whether this resource made the object, so its spec describes all of
+        it. An adopted object can have values that no spec mentions."""
+        return self.exists and not self._adopted
+
     def deletable_name(self) -> str | None:
         """The object to delete with the resource, or None to leave it."""
         if not self.exists:
