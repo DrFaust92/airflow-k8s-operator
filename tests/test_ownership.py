@@ -68,6 +68,13 @@ def test_existing_object_is_left_alone_without_adopt(api):
     api.patch_pool.assert_not_called()
 
 
+def test_conflict_about_another_value_is_not_reported_as_existing(api):
+    api.post_pool.side_effect = ApiException(status=409, reason="email taken")
+    with pytest.raises(kopf.PermanentError, match="one of its values"):
+        pools.create_pool(**_args({**SPEC, "adopt": True}))
+    api.patch_pool.assert_not_called()
+
+
 # --- a first create that failed --------------------------------------------
 
 

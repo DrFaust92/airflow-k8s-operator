@@ -113,7 +113,15 @@ class Ownership:
             if e.status != 409:
                 self._note_unconfirmed(e)
                 raise
-            # Taken since the check above.
+            # Taken since the check above, or the conflict is about another value.
+            try:
+                get()
+            except NotFoundException:
+                raise kopf.PermanentError(
+                    f"Airflow refused to create {self.kind} {self.name} because "
+                    f"another object already uses one of its values, such as a "
+                    f"user's email"
+                ) from e
             if not self.adopt:
                 raise adopt_conflict(self.kind, self.name) from e
             update()

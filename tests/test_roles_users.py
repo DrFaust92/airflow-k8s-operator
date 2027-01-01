@@ -1,6 +1,6 @@
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import DEFAULT, MagicMock
 
 import kopf
 import pytest
@@ -79,6 +79,7 @@ def test_create_role_defaults_name_to_resource_name(role_api):
 
 
 def test_create_role_conflict_without_adopt_is_permanent(role_api):
+    role_api.get_role.side_effect = [NotFoundException(status=404), DEFAULT]
     role_api.post_role.side_effect = ApiException(status=409, reason="exists")
     with pytest.raises(kopf.PermanentError):
         roles.create_role(
@@ -88,6 +89,7 @@ def test_create_role_conflict_without_adopt_is_permanent(role_api):
 
 
 def test_create_role_conflict_with_adopt_patches(role_api):
+    role_api.get_role.side_effect = [NotFoundException(status=404), DEFAULT]
     role_api.post_role.side_effect = ApiException(status=409, reason="exists")
     roles.create_role(
         spec={**ROLE_SPEC, "adopt": True},

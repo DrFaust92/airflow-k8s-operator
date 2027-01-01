@@ -352,6 +352,12 @@ Adoption is only allowed from the namespaces in `operator.adoptNamespaces`
 namespace only; `["*"]` allows every namespace. Elsewhere, an adopting resource
 goes to `phase=Error` and never modifies or deletes the Airflow object.
 
+An adopted object is managed, and deleted together with its resource, only
+while `spec.adopt` is set and the namespace is allowed to adopt. To give an
+object back, remove `spec.adopt` and then delete the resource; the object stays
+in Airflow. Objects adopted with operator 0.13.0 or earlier count as created by
+the resource, because those versions didn't record the difference.
+
 This matters with `scope: cluster`, where every namespace shares one Airflow:
 without it, anyone who can create a resource in any namespace could take over,
 pause or delete another team's object by reusing its name. With
@@ -369,7 +375,8 @@ DAG from that file before pausing or deleting it, so a resource can't point
 default to the resource name; set `spec.name` (roles) or `spec.username`
 (users) for names that aren't valid Kubernetes names. The usual `spec.adopt`
 rules apply, so taking over a built-in role such as `Viewer` needs an
-adopting namespace.
+adopting namespace. A role or user can't be renamed: to change its name, delete
+the resource and create a new one.
 
 ```yaml
 apiVersion: airflow.drfaust92/v1beta1
