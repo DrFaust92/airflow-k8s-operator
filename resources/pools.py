@@ -1,6 +1,6 @@
 import kopf
 from airflow_client.client.api.pool_api import PoolApi
-from airflow_client.client.exceptions import ApiException, NotFoundException
+from airflow_client.client.exceptions import NotFoundException
 from airflow_client.client.model.pool import Pool
 
 from config.base import (
@@ -10,14 +10,8 @@ from config.base import (
 )
 from config.client import api_client
 from config.metrics import MANAGED_RESOURCES
-from config.reconcile import (
-    DELETE_MAX_RETRIES,
-    adopt_conflict,
-    adoption_allowed,
-    adoption_denied,
-    owns,
-    track,
-)
+from config.ownership import Ownership, is_deleting, should_create
+from config.reconcile import DELETE_MAX_RETRIES, track
 from resources.schemas import PoolSpec
 
 pools_api = PoolApi(api_client=api_client)
@@ -37,25 +31,38 @@ def _build_pool(name, spec) -> Pool:
     return Pool(**{k: v for k, v in fields.items() if v is not None})
 
 
+def _ownership(spec, name, namespace, status, logger, patch=None) -> Ownership:
+    return Ownership(
+        kind="Pool",
+        name=name,
+        handler="create_pool",
+        adopt=PoolSpec.model_validate(spec).adopt,
+        namespace=namespace,
+        status=status,
+        logger=logger,
+        patch=patch,
+    )
+
+
+def _create(ownership, spec, name, namespace, logger) -> dict:
+    pool = _build_pool(name, spec)
+    record = ownership.create(
+        get=lambda: pools_api.get_pool(pool_name=name, _preload_content=False),
+        post=lambda: pools_api.post_pool(pool, _preload_content=False),
+        update=lambda: pools_api.patch_pool(
+            pool_name=name, pool=pool, _preload_content=False
+        ),
+    )
+    MANAGED_RESOURCES.labels(resource_type="pool").inc()
+    return record
+
+
 @kopf.on.create("airflow.drfaust92", "v1beta1", "pools")
-def create_pool(spec, name, namespace, logger, patch, **kwargs):
+def create_pool(spec, name, namespace, logger, patch, status=None, **kwargs):
     logger.info(f"Creating Airflow Pool: {name}")
+    ownership = _ownership(spec, name, namespace, status, logger, patch)
     with track("pool", "create", logger, patch=patch):
-        if PoolSpec.model_validate(spec).adopt and not adoption_allowed(namespace):
-            raise adoption_denied("Pool", name, namespace)
-        pool = _build_pool(name, spec)
-        try:
-            pools_api.post_pool(pool, _preload_content=False)
-        except ApiException as e:
-            if e.status != 409:
-                raise
-            if not PoolSpec.model_validate(spec).adopt:
-                raise adopt_conflict("Pool", name) from e
-            # Already exists in Airflow; adopt it by patching.
-            logger.info(f"Pool {name} already exists in Airflow; adopting")
-            pools_api.patch_pool(pool_name=name, pool=pool, _preload_content=False)
-        MANAGED_RESOURCES.labels(resource_type="pool").inc()
-    return {"message": f"Pool {name} created successfully."}
+        return _create(ownership, spec, name, namespace, logger)
 
 
 @kopf.on.resume("airflow.drfaust92", "v1beta1", "pools")
@@ -67,16 +74,36 @@ def create_pool(spec, name, namespace, logger, patch, **kwargs):
     interval=OPERATOR_RECONCILE_INTERVAL,
     initial_delay=OPERATOR_RECONCILE_INTERVAL_DELAY,
 )
-def reconcile_pool(spec, name, namespace, logger, patch, status=None, **kwargs):
+def reconcile_pool(
+    spec,
+    name,
+    namespace,
+    logger,
+    patch,
+    status=None,
+    reason=None,
+    meta=None,
+    **kwargs,
+):
     logger.info(f"Reconciling Airflow Pool: {name}")
-    if not owns(status, "create_pool", PoolSpec.model_validate(spec).adopt, namespace):
+    ownership = _ownership(spec, name, namespace, status, logger, patch)
+    if should_create(ownership, reason):
+        with track("pool", "create", logger, patch=patch):
+            patch.status["create_pool"] = _create(
+                ownership, spec, name, namespace, logger
+            )
+        return None
+    if not ownership.exists:
         logger.info(f"Pool {name} is not managed by this resource; skipping")
         return None
     with track("pool", "update", logger, patch=patch):
+        ownership.check()
         pool = _build_pool(name, spec)
         try:
             pools_api.patch_pool(pool_name=name, pool=pool, _preload_content=False)
         except NotFoundException:
+            if is_deleting(meta):
+                return None
             logger.info(f"Pool {name} missing in Airflow; recreating")
             pools_api.post_pool(pool, _preload_content=False)
     return {"message": f"Pool {name} reconciled successfully."}
@@ -87,16 +114,23 @@ def delete_pool(spec, name, namespace, logger, retry=0, status=None, **kwargs):
     # retries caps how long a failing delete blocks: after DELETE_MAX_RETRIES
     # attempts kopf gives up and releases the finalizer instead of wedging the
     # resource forever. The final attempt emits a Warning event + metric.
-    if not owns(status, "create_pool", PoolSpec.model_validate(spec).adopt, namespace):
+    #
+    # Returns nothing: with a result to store, kopf skips its re-check of a
+    # resource whose timer is still running, and it stays in Terminating.
+    if _ownership(spec, name, namespace, status, logger).deletable_name() is None:
         logger.info(f"Pool {name} is not managed by this resource; leaving it")
-        return {"message": f"Pool {name} left in Airflow (not managed)."}
+        return
     logger.info(f"Deleting Airflow Pool: {name}")
     with track(
-        "pool", "delete", logger, delay=10, retry=retry, max_retries=DELETE_MAX_RETRIES
+        "pool",
+        "delete",
+        logger,
+        delay=10,
+        retry=retry,
+        max_retries=DELETE_MAX_RETRIES,
     ):
         try:
             pools_api.delete_pool(pool_name=name, _preload_content=False)
         except NotFoundException:
             logger.info(f"Pool {name} already absent in Airflow")
         MANAGED_RESOURCES.labels(resource_type="pool").dec()
-    return {"message": f"Pool {name} deleted successfully."}

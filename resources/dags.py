@@ -30,6 +30,7 @@ from config.dag_storage import (
 )
 from config.k8s_configmap import get_config_map_value
 from config.metrics import MANAGED_RESOURCES
+from config.ownership import is_deleting
 from config.reconcile import (
     DELETE_MAX_RETRIES,
     adoption_allowed,
@@ -39,6 +40,13 @@ from config.reconcile import (
 from resources.schemas import DagSpec
 
 dags_api = DAGApi(api_client=api_client)
+
+# status key: the dag_id this resource last uploaded a file for, so a changed
+# spec.dagId doesn't leave the old file behind.
+DELIVERED_KEY = "deliveredDagId"
+# status key: the DAG record a failed delete still has to remove. By the retry the
+# files that prove ownership are gone.
+DELETE_RECORD_KEY = "deleteDagRecord"
 
 _ZIP_MAGIC = b"PK\x03\x04"
 _URL_CONNECT_TIMEOUT = 10
@@ -304,7 +312,7 @@ def _validate_dag_id(dag_id: str):
         )
 
 
-def _deliver(namespace, name, dag_id, parsed, logger):
+def _deliver(namespace, name, dag_id, parsed, logger, meta=None):
     backend = get_backend()
     if backend is None:
         raise kopf.PermanentError(
@@ -323,6 +331,8 @@ def _deliver(namespace, name, dag_id, parsed, logger):
             f"{filename} already exists in the DAGs folder and is not managed "
             f"by this resource; refusing to overwrite"
         )
+    if is_deleting(meta):
+        raise kopf.PermanentError("The resource is being deleted; not uploading")
     logger.info(f"Uploading DAG source to {filename}")
     backend.write(filename, desired)
     # The source format may have flipped (.py <-> .zip); drop the stale
@@ -386,7 +396,7 @@ def _require_own_file(dag_id: str, filename: str):
         )
 
 
-def _patch_dag(name, spec, namespace, logger):
+def _patch_dag(name, spec, namespace, logger, patch, status=None, meta=None):
     # DAGs cannot be created via the API (they come from DAG files). With
     # spec.source the operator delivers the file to the DAGs folder first;
     # either way the DAG record is adopted by patching its paused state. A
@@ -395,7 +405,13 @@ def _patch_dag(name, spec, namespace, logger):
     parsed = DagSpec.model_validate(spec)
     dag_id = parsed.dag_id or name
     if parsed.source is not None:
-        filename = _deliver(namespace, name, dag_id, parsed, logger)
+        filename = _deliver(namespace, name, dag_id, parsed, logger, meta)
+        previous = (status or {}).get(DELIVERED_KEY)
+        if previous and previous != dag_id:
+            _delete_owned_files(
+                get_backend(), previous, _marker(namespace, name), logger, quiet=True
+            )
+        patch.status[DELIVERED_KEY] = dag_id
         _require_own_file(dag_id, filename)
     elif not adoption_allowed(namespace):
         # Without a source every Dag resource adopts an existing DAG.
@@ -435,10 +451,10 @@ def _may_delete_record(backend, dag_id, namespace, name) -> bool:
 
 
 @kopf.on.create("airflow.drfaust92", "v1beta1", "dags")
-def create_dag(spec, name, namespace, logger, patch, **kwargs):
+def create_dag(spec, name, namespace, logger, patch, status=None, meta=None, **kwargs):
     logger.info(f"Adopting Airflow DAG: {name}")
     with track("dag", "create", logger, patch=patch):
-        _patch_dag(name, spec, namespace, logger)
+        _patch_dag(name, spec, namespace, logger, patch, status, meta)
         MANAGED_RESOURCES.labels(resource_type="dag").inc()
     return {"message": f"DAG {name} adopted successfully."}
 
@@ -452,15 +468,19 @@ def create_dag(spec, name, namespace, logger, patch, **kwargs):
     interval=OPERATOR_RECONCILE_INTERVAL,
     initial_delay=OPERATOR_RECONCILE_INTERVAL_DELAY,
 )
-def reconcile_dag(spec, name, namespace, logger, patch, **kwargs):
+def reconcile_dag(
+    spec, name, namespace, logger, patch, status=None, meta=None, **kwargs
+):
     logger.info(f"Reconciling Airflow DAG: {name}")
     with track("dag", "update", logger, patch=patch):
-        _patch_dag(name, spec, namespace, logger)
+        _patch_dag(name, spec, namespace, logger, patch, status, meta)
     return {"message": f"DAG {name} reconciled successfully."}
 
 
 @kopf.on.delete("airflow.drfaust92", "v1beta1", "dags", retries=DELETE_MAX_RETRIES)
-def delete_dag(spec, name, namespace, logger, retry=0, **kwargs):
+def delete_dag(
+    spec, name, namespace, logger, retry=0, status=None, patch=None, **kwargs
+):
     # retries caps how long a failing delete blocks: after DELETE_MAX_RETRIES
     # attempts kopf gives up and releases the finalizer instead of wedging the
     # resource forever. The final attempt emits a Warning event + metric.
@@ -473,6 +493,9 @@ def delete_dag(spec, name, namespace, logger, retry=0, **kwargs):
     # The DAG record is a separate matter. Deleting it only wipes the run
     # history (and the DAG reappears if a file still defines it), so keep it
     # unless spec.deleteDag asks otherwise.
+    #
+    # Returns nothing: with a result to store, kopf skips its re-check of a
+    # resource whose timer is still running, and it stays in Terminating.
     logger.info(f"Deleting Airflow DAG resource: {name}")
     with track(
         "dag", "delete", logger, delay=10, retry=retry, max_retries=DELETE_MAX_RETRIES
@@ -482,23 +505,29 @@ def delete_dag(spec, name, namespace, logger, retry=0, **kwargs):
         backend = get_backend()
         # Decide before the files go: whether the DAG record is this
         # resource's depends on which file Airflow loaded it from.
-        may_delete_record = parsed.delete_dag and _may_delete_record(
-            backend, dag_id, namespace, name
+        status = status or {}
+        may_delete_record = parsed.delete_dag and (
+            status.get(DELETE_RECORD_KEY) == dag_id
+            or _may_delete_record(backend, dag_id, namespace, name)
         )
-        if backend is not None and _SAFE_DAG_ID.fullmatch(dag_id):
-            _delete_owned_files(
-                backend,
-                dag_id,
-                _marker(namespace, name),
-                logger,
-                quiet=parsed.source is None,
-            )
+        for delivered in {dag_id, status.get(DELIVERED_KEY) or dag_id}:
+            if backend is not None and _SAFE_DAG_ID.fullmatch(delivered):
+                _delete_owned_files(
+                    backend,
+                    delivered,
+                    _marker(namespace, name),
+                    logger,
+                    quiet=parsed.source is None or delivered != dag_id,
+                )
         if may_delete_record:
             try:
                 dags_api.delete_dag(dag_id=dag_id, _preload_content=False)
             except NotFoundException:
                 logger.info(f"DAG {name} already absent in Airflow")
+            except Exception:
+                if patch is not None:
+                    patch.status[DELETE_RECORD_KEY] = dag_id
+                raise
         else:
             logger.info(f"Leaving DAG {name} in Airflow")
         MANAGED_RESOURCES.labels(resource_type="dag").dec()
-    return {"message": f"DAG {name} deleted successfully."}

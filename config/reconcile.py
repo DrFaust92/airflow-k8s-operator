@@ -131,19 +131,6 @@ def auth_resources_denied(kind: str, name: str, namespace):
     )
 
 
-def owns(status, create_handler: str, adopt: bool, namespace) -> bool:
-    """Whether this resource may modify or delete its Airflow object.
-
-    It may if its create handler succeeded (kopf records the handler's result
-    under ``status.<handler id>``) or if it adopts the object from a namespace
-    allowed to adopt. A resource whose create hit an existing object it may not
-    adopt must not overwrite it on reconcile or delete it with the resource.
-    """
-    if adopt and adoption_allowed(namespace):
-        return True
-    return bool((status or {}).get(create_handler))
-
-
 def adopt_conflict(kind: str, name: str):
     return kopf.PermanentError(
         f"{kind} {name} already exists in Airflow and is not managed by this "
