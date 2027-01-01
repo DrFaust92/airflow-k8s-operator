@@ -1,6 +1,6 @@
 # airflow-k8s-operator
 
-![Version: 0.27.1](https://img.shields.io/badge/Version-0.27.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.13.0](https://img.shields.io/badge/AppVersion-0.13.0-informational?style=flat-square)
+![Version: 0.27.2](https://img.shields.io/badge/Version-0.27.2-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.13.0](https://img.shields.io/badge/AppVersion-0.13.0-informational?style=flat-square)
 
 A Helm chart for Kubernetes Airflow Operator
 
@@ -48,7 +48,7 @@ A Helm chart for Kubernetes Airflow Operator
 | operator.dagsSourcePrefixes | list | `[]` | gs:// or s3:// prefixes that Dag spec.source.objectRef may copy from (e.g. gs://staging-bucket/dags/). objectRef reads with the operator's credentials, so it is denied when this is empty. |
 | operator.dagsUri | string | `""` | destination for DAG uploads (spec.source): gs://bucket/prefix, s3://bucket/prefix, or file:///path (e.g. a PVC added via volumes/volumeMounts). Empty disables DAG upload; Dag resources then adopt existing DAGs only. |
 | operator.livenessProbeAddress | string | `"http://0.0.0.0:{{ .Values.port }}/healthz"` | liveness probe address for the operator |
-| operator.logFormat | string | `"json"` | log format for the operator (full, json, simple) |
+| operator.logFormat | string | `"json"` | log format for the operator (full, json, plain) |
 | operator.secretRefRequireLabel | bool | `false` | only resolve secretRef/passwordSecretRef from Secrets labelled airflow.drfaust92/referenceable: "true". Recommended for multi-tenant clusters, so creating a resource doesn't grant reading any Secret in the namespace. |
 | operator.verbose | bool | `false` | enable kopf verbose (debug) logging |
 | podAnnotations | map | `{}` | annotations to add to the pod |

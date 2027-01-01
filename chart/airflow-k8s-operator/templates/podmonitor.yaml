@@ -15,6 +15,6 @@ spec:
   podMetricsEndpoints:
     - port: metrics
       interval: {{ .Values.podMonitor.interval | quote }}
-      timeout: {{ .Values.podMonitor.timeout | quote }}
+      scrapeTimeout: {{ .Values.podMonitor.timeout | quote }}
       path: {{ .Values.podMonitor.path | default "/metrics" | quote }}
 {{- end }}

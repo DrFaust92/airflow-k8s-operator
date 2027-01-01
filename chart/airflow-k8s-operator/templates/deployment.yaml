@@ -47,11 +47,13 @@ spec:
             {{- end }}
             - "--log-format={{ .Values.operator.logFormat }}"
             - "--liveness={{ tpl .Values.operator.livenessProbeAddress . }}"
-            {{- if eq .Values.scope "namespaced" }}
-            # Watch only this release's namespace, and skip peering so per-tenant
-            # operators don't pause each other.
-            - "--namespace={{ .Release.Namespace }}"
+            # Skip kopf peering: there is one replica per release, per-tenant
+            # operators must not pause each other, and the chart grants no access
+            # to peering CRDs that another kopf-based operator may have installed.
             - "--standalone"
+            {{- if eq .Values.scope "namespaced" }}
+            # Watch only this release's namespace.
+            - "--namespace={{ .Release.Namespace }}"
             {{- end }}
           ports:
             - name: metrics
