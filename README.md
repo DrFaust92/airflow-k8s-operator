@@ -181,8 +181,8 @@ helm upgrade --install airflow apache-airflow/airflow --version 1.16.0 \
             --set createUserJob.applyCustomEnv=false \
             --set migrateDatabaseJob.useHelmHooks=false \
             --set migrateDatabaseJob.applyCustomEnv=false \
-            --set webserver.resources.requests.memory=1Gi \
-            --set webserver.resources.limits.memory=1Gi \
+            --set webserver.resources.requests.memory=2Gi \
+            --set webserver.resources.limits.memory=2Gi \
             --set config.api.auth_backend=airflow.api.auth.backend.basic_auth \
             --timeout 3m \
             --wait

@@ -59,8 +59,8 @@ jobs:
             --set createUserJob.applyCustomEnv=false \
             --set migrateDatabaseJob.useHelmHooks=false \
             --set migrateDatabaseJob.applyCustomEnv=false \
-            --set webserver.resources.requests.memory=1Gi \
-            --set webserver.resources.limits.memory=1Gi \
+            --set webserver.resources.requests.memory=2Gi \
+            --set webserver.resources.limits.memory=2Gi \
             --set config.api.auth_backend=airflow.api.auth.backend.basic_auth \
             --set-string 'env[0].name=AIRFLOW__CORE__LOAD_EXAMPLES' \
             --set-string 'env[0].value=True' \
