@@ -1,6 +1,6 @@
 # airflow-k8s-operator
 
-![Version: 0.29.1](https://img.shields.io/badge/Version-0.29.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.15.0](https://img.shields.io/badge/AppVersion-0.15.0-informational?style=flat-square)
+![Version: 0.29.2](https://img.shields.io/badge/Version-0.29.2-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.15.0](https://img.shields.io/badge/AppVersion-0.15.0-informational?style=flat-square)
 
 A Helm chart for Kubernetes Airflow Operator
 
@@ -58,13 +58,13 @@ A Helm chart for Kubernetes Airflow Operator
 | podMonitor.interval | string | `"30s"` | scrape interval for the PodMonitor |
 | podMonitor.labels | map | `{}` | additional labels for the PodMonitor |
 | podMonitor.path | string | `""` | metrics path for the PodMonitor |
-| podMonitor.timeout | string | `"10s"` | scrape timeout for the PodMonitor |
+| podMonitor.timeout | string | `"10s"` | scrape timeout for the PodMonitor. It can't be longer than the interval: the Prometheus Operator ignores such a PodMonitor. |
 | podSecurityContext | map | `{"runAsGroup":999,"runAsNonRoot":true,"runAsUser":999,"seccompProfile":{"type":"RuntimeDefault"}}` | pod-level security context. The image's `nonroot` user is UID/GID 999; it is set numerically because runAsNonRoot can't verify a named user. |
 | port | int | `8080` | metrics port for the operator |
 | resources | map | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | resource requests and limits |
 | revisionHistoryLimit | int | `10` | number of old ReplicaSets to retain to allow rollback |
 | scope | string | `"cluster"` | deployment scope: "cluster" (one operator watches all namespaces, ClusterRole RBAC) or "namespaced" (operator watches only its release namespace with namespaced RBAC). Use "namespaced" for multi-tenancy: deploy one release per tenant namespace, each pointing at its own Airflow (operator.airflowHost). |
-| securityContext | map | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true}` | container security context. The root filesystem is read-only; /tmp is an emptyDir. |
+| securityContext | map | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true}` | container security context. The root filesystem is read-only; /tmp is an emptyDir unless volumeMounts mounts something there. |
 | serviceAccount.annotations | map | `{}` | annotations to add to the service account Annotations to add to the service account. |
 | serviceAccount.automount | bool | `true` | whether to automount the service account token Automatically mount a ServiceAccount's API credentials? |
 | serviceAccount.name | string | `""` | service account name (optional) The name of the service account to use. If not set and create is true, a name is generated using the fullname template. |

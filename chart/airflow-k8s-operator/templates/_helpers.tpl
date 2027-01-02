@@ -47,7 +47,15 @@ Selector labels
 */}}
 {{- define "airflow-k8s-operator.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "airflow-k8s-operator.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+{{- end }}
+
+{{/*
+Name of the cluster-scoped objects of a namespaced release. It includes the
+namespace, so releases in different namespaces can have the same name.
+*/}}
+{{- define "airflow-k8s-operator.crdReaderName" -}}
+{{- printf "%s-%s-crd-reader" .Release.Namespace (include "airflow-k8s-operator.fullname" .) }}
 {{- end }}
 
 {{/*

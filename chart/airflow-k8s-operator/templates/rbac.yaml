@@ -5,7 +5,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "airflow-k8s-operator.fullname" . }}-crd-reader
+  name: {{ include "airflow-k8s-operator.crdReaderName" . }}
   labels:
     {{- include "airflow-k8s-operator.labels" . | nindent 4 }}
 rules:
@@ -19,23 +19,23 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "airflow-k8s-operator.fullname" . }}-crd-reader
+  name: {{ include "airflow-k8s-operator.crdReaderName" . }}
   labels:
     {{- include "airflow-k8s-operator.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "airflow-k8s-operator.fullname" . }}-crd-reader
+  name: {{ include "airflow-k8s-operator.crdReaderName" . }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "airflow-k8s-operator.serviceAccountName" . }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ include "airflow-k8s-operator.fullname" . }}-role
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "airflow-k8s-operator.labels" . | nindent 4 }}
 rules:
@@ -55,7 +55,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ include "airflow-k8s-operator.fullname" . }}-rolebinding
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "airflow-k8s-operator.labels" . | nindent 4 }}
 roleRef:
@@ -65,7 +65,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "airflow-k8s-operator.serviceAccountName" . }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}
 {{- else }}
 # Cluster-wide operator (default): one operator watches all namespaces.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -106,5 +106,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "airflow-k8s-operator.serviceAccountName" . }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}
 {{- end }}
