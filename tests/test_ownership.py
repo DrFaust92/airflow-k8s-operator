@@ -296,3 +296,27 @@ def test_delete_dag_record_is_retried(folder, monkeypatch):
     folder.api.delete_dag.side_effect = None
     dags.delete_dag(**_args(spec, status=args["patch"].status))
     assert folder.api.delete_dag.call_count == 2
+
+
+def test_slow_fetch_does_not_undo_a_newer_spec(folder, monkeypatch):
+    spec = _dag("d")
+    fetch = dags._resolve_source
+
+    def edited_meanwhile(source, namespace, logger):
+        data = fetch(source, namespace, logger)
+        spec["source"] = {"code": "x = 2\n"}
+        return data
+
+    monkeypatch.setattr(dags, "_resolve_source", edited_meanwhile)
+    dags.reconcile_dag(**_args(spec))
+    assert folder.store["d.py"].endswith(b"x = 2\n")
+
+
+def test_file_left_behind_is_reported(folder, monkeypatch):
+    events = []
+    monkeypatch.setattr(kopf, "warn", lambda body, **kw: events.append(kw["reason"]))
+    monkeypatch.setattr(dags, "get_backend", lambda: None)
+    _delete(
+        dags.delete_dag, spec=_dag("d"), status={dags.DELIVERED_KEY: "d"}, body="cr"
+    )
+    assert events == ["FileLeftBehind"]

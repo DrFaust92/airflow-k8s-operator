@@ -245,3 +245,21 @@ def test_s3_error_shows_only_operation_and_code():
         "GetObject",
     )
     assert reconcile._describe(error) == "S3 GetObject failed: AccessDenied"
+
+
+@pytest.mark.parametrize("status, retry", [(400, 0), (503, 4)])
+def test_delete_give_up_posts_an_event(monkeypatch, status, retry):
+    events = []
+    monkeypatch.setattr(kopf, "warn", lambda body, **kw: events.append((body, kw)))
+    with pytest.raises((kopf.PermanentError, kopf.TemporaryError)):
+        with track("pool", "delete", logger, retry=retry, max_retries=5, body="cr"):
+            raise ApiException(status=status, reason="no")
+    [(body, event)] = events
+    assert body == "cr" and f"HTTP {status}" in event["message"]
+
+
+def test_delete_that_is_retried_posts_no_event(monkeypatch):
+    monkeypatch.setattr(kopf, "warn", lambda *a, **kw: pytest.fail("gave up"))
+    with pytest.raises(kopf.TemporaryError):
+        with track("pool", "delete", logger, retry=0, max_retries=5, body="cr"):
+            raise ApiException(status=503, reason="no")

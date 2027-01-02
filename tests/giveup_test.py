@@ -7,7 +7,6 @@ forever -- proving `kubectl delete` completes even when the backend is down.
 """
 
 import subprocess
-import time
 
 import requests
 from kopf.testing import KopfRunner
@@ -21,14 +20,26 @@ CRD_RENDER = "helm template t chart/airflow-k8s-operator-crds"
 def test_delete_gives_up_when_backend_unreachable():
     with KopfRunner(["run", "-A", "--verbose", "main.py"]):
         subprocess.run(f"{CRD_RENDER} | kubectl apply -f -", shell=True, check=True)
-        time.sleep(1)
+        subprocess.run(
+            "kubectl wait --for=condition=established --timeout=60s "
+            "crd/variables.airflow.drfaust92",
+            shell=True,
+            check=True,
+        )
 
         # Create is attempted (and fails against the unreachable backend), but
         # kopf still attaches the finalizer because a delete handler exists.
         subprocess.run(
             f"kubectl apply -f {TEST_PATH}/variable-giveup.yaml", shell=True, check=True
         )
-        time.sleep(5)
+        # Wait for that attempt: deleting before the operator watches the resource
+        # would never reach its delete handler.
+        subprocess.run(
+            f"kubectl wait -f {TEST_PATH}/variable-giveup.yaml "
+            "--for=jsonpath='{.status.phase}'=Error --timeout=120s",
+            shell=True,
+            check=True,
+        )
 
         # Record a successful create, as if Airflow went down afterwards;
         # otherwise delete would rightly skip Airflow.

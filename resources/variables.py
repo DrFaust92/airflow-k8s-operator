@@ -150,6 +150,7 @@ def delete_variable(spec, name, namespace, logger, retry=0, status=None, **kwarg
         delay=10,
         retry=retry,
         max_retries=DELETE_MAX_RETRIES,
+        body=kwargs.get("body"),
     ):
         try:
             variables_api.delete_variable(variable_key=name, _preload_content=False)

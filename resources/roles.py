@@ -163,7 +163,13 @@ def delete_role(spec, name, namespace, logger, retry=0, status=None, **kwargs):
         return
     logger.info(f"Deleting Airflow Role: {role_name}")
     with track(
-        "role", "delete", logger, delay=10, retry=retry, max_retries=DELETE_MAX_RETRIES
+        "role",
+        "delete",
+        logger,
+        delay=10,
+        retry=retry,
+        max_retries=DELETE_MAX_RETRIES,
+        body=kwargs.get("body"),
     ):
         try:
             auth_manager_api.delete_role(role_name)

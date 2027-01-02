@@ -40,6 +40,7 @@ from config.reconcile import (
     adoption_allowed,
     adoption_denied,
     track,
+    warn,
 )
 from resources.schemas import DagSpec
 
@@ -385,10 +386,12 @@ def _prepare(data: bytes, dag_id: str, marker: str) -> tuple[str, bytes]:
             raise kopf.PermanentError(f"spec.source is not a valid zip archive: {e}")
         return f"{dag_id}.zip", buf.getvalue()
     try:
-        text = data.decode("utf-8")
+        # -sig: a byte order mark is only valid at the very start of a file, where
+        # the ownership marker goes.
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError as e:
         raise kopf.PermanentError(f"spec.source is not valid Python: {e}")
-    _check_syntax(data, f"{dag_id}.py")
+    _check_syntax(text.encode("utf-8"), f"{dag_id}.py")
     return f"{dag_id}.py", f"# {marker}\n{text}".encode("utf-8")
 
 
@@ -420,7 +423,11 @@ def _validate_dag_id(dag_id: str):
         )
 
 
-def _deliver(namespace, name, dag_id, parsed, logger, meta=None):
+class _SpecChanged(Exception):
+    """The spec was edited while its source was being fetched."""
+
+
+def _deliver(namespace, name, dag_id, parsed, logger, meta=None, spec=None):
     backend = get_backend()
     if backend is None:
         raise kopf.PermanentError(
@@ -441,6 +448,8 @@ def _deliver(namespace, name, dag_id, parsed, logger, meta=None):
         )
     if is_deleting(meta):
         raise kopf.PermanentError("The resource is being deleted; not uploading")
+    if spec is not None and DagSpec.model_validate(spec) != parsed:
+        raise _SpecChanged
     logger.info(f"Uploading DAG source to {filename}")
     backend.write(filename, desired)
     # The source format may have flipped (.py <-> .zip); drop the stale
@@ -517,7 +526,13 @@ def _patch_dag(name, spec, namespace, logger, patch, status=None, meta=None):
     parsed = DagSpec.model_validate(spec)
     dag_id = parsed.dag_id or name
     if parsed.source is not None:
-        filename = _deliver(namespace, name, dag_id, parsed, logger, meta)
+        try:
+            filename = _deliver(namespace, name, dag_id, parsed, logger, meta, spec)
+        except _SpecChanged:
+            # kopf keeps a timer's spec up to date while it runs. Uploading what
+            # it fetched would undo the update that ran in the meantime.
+            logger.info(f"DAG {name} changed while its source was fetched; retrying")
+            return _patch_dag(name, spec, namespace, logger, patch, status, meta)
         previous = (status or {}).get(DELIVERED_KEY)
         if previous and previous != dag_id:
             _delete_owned_files(
@@ -610,7 +625,13 @@ def delete_dag(
     # resource whose timer is still running, and it stays in Terminating.
     logger.info(f"Deleting Airflow DAG resource: {name}")
     with track(
-        "dag", "delete", logger, delay=10, retry=retry, max_retries=DELETE_MAX_RETRIES
+        "dag",
+        "delete",
+        logger,
+        delay=10,
+        retry=retry,
+        max_retries=DELETE_MAX_RETRIES,
+        body=kwargs.get("body"),
     ):
         parsed = DagSpec.model_validate(spec)
         dag_id = parsed.dag_id or name
@@ -622,6 +643,13 @@ def delete_dag(
             status.get(DELETE_RECORD_KEY) == dag_id
             or _may_delete_record(backend, dag_id, namespace, name)
         )
+        if backend is None and status.get(DELIVERED_KEY):
+            message = (
+                f"DAG upload is turned off, so the file uploaded for DAG "
+                f"{status[DELIVERED_KEY]} stays in the DAGs folder"
+            )
+            logger.warning(message)
+            warn(kwargs.get("body"), "FileLeftBehind", message)
         for delivered in {dag_id, status.get(DELIVERED_KEY) or dag_id}:
             if backend is not None and _SAFE_DAG_ID.fullmatch(delivered):
                 _delete_owned_files(

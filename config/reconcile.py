@@ -27,6 +27,7 @@ def track(
     delay: int = 30,
     retry: int | None = None,
     max_retries: int | None = None,
+    body=None,
 ):
     """Measure a reconcile operation, reflect its outcome, and retry on failure.
 
@@ -40,15 +41,29 @@ def track(
       normally is treated by kopf as success, which for a delete would drop the
       finalizer and orphan the Airflow object.
     * When a capped handler (``retry``/``max_retries`` set, i.e. deletes) is on
-      its final attempt, emits a Warning event + ``RESOURCE_GIVEUPS`` metric so
-      the give-up (and possible orphan) is never silent.
+      its final attempt or fails for good, emits a Warning event on ``body`` +
+      ``RESOURCE_GIVEUPS`` metric so the give-up (and possible orphan) is never
+      silent.
     """
+
+    def give_up(detail):
+        RESOURCE_GIVEUPS.labels(resource_type=resource_type, operation=operation).inc()
+        message = (
+            f"Giving up on {operation} of {resource_type} after {retry + 1} "
+            f"attempt(s); the Airflow object may be left orphaned: {detail}"
+        )
+        logger.warning(message)
+        warn(body, "GaveUp", message)
+
+    capped = max_retries is not None and retry is not None
     start = time.time()
     try:
         yield
     except kopf.PermanentError as e:
         _record(resource_type, operation, start, ok=False)
         _set_status(patch, operation, "Error", str(e))
+        if capped:
+            give_up(str(e))
         raise
     except kopf.TemporaryError as e:
         _record(resource_type, operation, start, ok=False)
@@ -57,8 +72,7 @@ def track(
     except Exception as e:
         _record(resource_type, operation, start, ok=False)
         # The full error (headers, body) stays at debug level; the per-object
-        # logger names the resource, and kopf posts only INFO and above as
-        # Events.
+        # logger names the resource.
         logger.debug(f"Failed to {operation} {resource_type}: {e}")
         detail = _describe(e)
         _set_status(patch, operation, "Error", f"{operation} failed: {detail}")
@@ -67,25 +81,25 @@ def track(
             # The spec is rejected and won't succeed on retry; park the resource
             # until it changes (an update re-triggers reconciliation) rather than
             # looping forever.
+            if capped:
+                give_up(detail)
             raise kopf.PermanentError(
                 f"Failed to {operation} {resource_type} (not retryable): {detail}"
             ) from e
-        if max_retries is not None and retry is not None and retry + 1 >= max_retries:
-            RESOURCE_GIVEUPS.labels(
-                resource_type=resource_type, operation=operation
-            ).inc()
-            # logger.warning on a per-object handler logger is posted as a
-            # Warning event on the resource by kopf.
-            logger.warning(
-                f"Giving up after {max_retries} attempts to {operation} "
-                f"{resource_type}; the Airflow object may be left orphaned."
-            )
+        if capped and retry + 1 >= max_retries:
+            give_up(detail)
         raise kopf.TemporaryError(
             f"Failed to {operation} {resource_type}: {detail}", delay=delay
         ) from e
     else:
         _record(resource_type, operation, start, ok=True)
         _set_status(patch, operation, "Synced", f"{operation} succeeded")
+
+
+def warn(body, reason: str, message: str):
+    """Post a Warning event on the resource. kopf doesn't post log messages."""
+    if body is not None:
+        kopf.warn(body, reason=reason, message=message)
 
 
 # Namespaces whose resources may adopt objects that already exist in Airflow

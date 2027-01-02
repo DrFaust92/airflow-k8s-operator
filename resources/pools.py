@@ -143,6 +143,7 @@ def delete_pool(spec, name, namespace, logger, retry=0, status=None, **kwargs):
         delay=10,
         retry=retry,
         max_retries=DELETE_MAX_RETRIES,
+        body=kwargs.get("body"),
     ):
         try:
             pools_api.delete_pool(pool_name=name, _preload_content=False)
