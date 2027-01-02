@@ -21,6 +21,7 @@ from airflow_client.client.model.dag import DAG
 from urllib3.connection import HTTPConnection, HTTPSConnection
 
 from config.base import (
+    IS_API_V2,
     OPERATOR_RECONCILE_INTERVAL,
     OPERATOR_RECONCILE_INTERVAL_DELAY,
 )
@@ -500,8 +501,7 @@ def _delete_owned_files(backend, dag_id, marker, logger, only=None, quiet=False)
         backend.delete(filename)
 
 
-def _fileloc(dag_id: str) -> str:
-    """The file Airflow parsed the DAG from."""
+def _get_dag(dag_id: str) -> dict:
     try:
         resp = dags_api.get_dag(dag_id=dag_id, _preload_content=False)
     except NotFoundException as e:
@@ -509,7 +509,12 @@ def _fileloc(dag_id: str) -> str:
             f"DAG {dag_id} not found in Airflow; waiting for it to be parsed",
             delay=30,
         ) from e
-    return json.loads(resp.data).get("fileloc") or ""
+    return json.loads(resp.data)
+
+
+def _fileloc(dag_id: str) -> str:
+    """The file Airflow parsed the DAG from."""
+    return _get_dag(dag_id).get("fileloc") or ""
 
 
 def _defined_by(fileloc: str, filename: str) -> bool:
@@ -537,7 +542,46 @@ def _require_own_file(dag_id: str, filename: str):
         )
 
 
-def _patch_dag(name, spec, namespace, logger, patch, status=None, meta=None):
+def _pause_changed(old, new) -> bool:
+    """Whether this update changed spec.isPaused. Timers get no old and new."""
+    if not old or not new:
+        return False
+    return old.get("spec", {}).get("isPaused") != new.get("spec", {}).get("isPaused")
+
+
+def _paused_state(dag_id, parsed, pause_changed, logger) -> dict | None:
+    """The DAG fields to patch for spec.isPaused and spec.drain, or None to leave
+    the DAG as it is.
+
+    Since Airflow 3.4 a DAG can also be draining: it finishes its runs and then
+    pauses. Until then is_paused is false, and setting is_paused ends the drain.
+    """
+    if parsed.is_paused and not parsed.drain:
+        return {"is_paused": True}
+    if not parsed.is_paused and (pause_changed or not IS_API_V2):
+        return {"is_paused": False}
+    # Missing before Airflow 3.4.
+    state = _get_dag(dag_id).get("scheduling_state") if IS_API_V2 else None
+    if not parsed.is_paused:
+        if state == "draining":
+            logger.info(f"DAG {dag_id} is draining; leaving it until it has paused")
+            return None
+        return {"is_paused": False}
+    if state is None:
+        raise kopf.PermanentError("spec.drain requires Airflow 3.4 or later")
+    return {"scheduling_state": "draining"} if state == "active" else None
+
+
+def _patch_dag(
+    name,
+    spec,
+    namespace,
+    logger,
+    patch,
+    status=None,
+    meta=None,
+    pause_changed=False,
+):
     # DAGs cannot be created via the API (they come from DAG files). With
     # spec.source the operator delivers the file to the DAGs folder first;
     # either way the DAG record is adopted by patching its paused state. A
@@ -552,7 +596,9 @@ def _patch_dag(name, spec, namespace, logger, patch, status=None, meta=None):
             # kopf keeps a timer's spec up to date while it runs. Uploading what
             # it fetched would undo the update that ran in the meantime.
             logger.info(f"DAG {name} changed while its source was fetched; retrying")
-            return _patch_dag(name, spec, namespace, logger, patch, status, meta)
+            return _patch_dag(
+                name, spec, namespace, logger, patch, status, meta, pause_changed
+            )
         previous = (status or {}).get(DELIVERED_KEY)
         if previous and previous != dag_id:
             _delete_owned_files(
@@ -563,11 +609,14 @@ def _patch_dag(name, spec, namespace, logger, patch, status=None, meta=None):
     elif not adoption_allowed(namespace):
         # Without a source every Dag resource adopts an existing DAG.
         raise adoption_denied("Dag", name, namespace)
+    fields = _paused_state(dag_id, parsed, pause_changed, logger)
+    if fields is None:
+        return
     try:
         dags_api.patch_dag(
             dag_id=dag_id,
-            dag=DAG(is_paused=parsed.is_paused),
-            update_mask=["is_paused"],
+            dag=DAG(**fields),
+            update_mask=list(fields),
             _preload_content=False,
         )
     except NotFoundException as e:
@@ -616,11 +665,29 @@ def create_dag(spec, name, namespace, logger, patch, status=None, meta=None, **k
     initial_delay=OPERATOR_RECONCILE_INTERVAL_DELAY,
 )
 def reconcile_dag(
-    spec, name, namespace, logger, patch, status=None, meta=None, **kwargs
+    spec,
+    name,
+    namespace,
+    logger,
+    patch,
+    status=None,
+    meta=None,
+    old=None,
+    new=None,
+    **kwargs,
 ):
     logger.info(f"Reconciling Airflow DAG: {name}")
     with track("dag", "update", logger, patch=patch):
-        _patch_dag(name, spec, namespace, logger, patch, status, meta)
+        _patch_dag(
+            name,
+            spec,
+            namespace,
+            logger,
+            patch,
+            status,
+            meta,
+            _pause_changed(old, new),
+        )
     set_managed("dag", kwargs.get("uid"), True)
     return {"message": f"DAG {name} reconciled successfully."}
 
