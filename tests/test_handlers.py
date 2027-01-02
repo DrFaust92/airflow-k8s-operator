@@ -1151,7 +1151,8 @@ def test_dags_folder_checks_the_whole_path(monkeypatch, fileloc, folder, expecte
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS needs Linux")
-def test_source_that_needs_too_much_memory_is_rejected():
+def test_source_that_needs_too_much_memory_is_rejected(monkeypatch):
+    monkeypatch.setattr(dags, "_syntax_check_memory", lambda: 256 << 20)
     source = b"".join(b"a%d=%d\n" % (i, i) for i in range(400_000))
     with pytest.raises(kopf.PermanentError, match="too large or complex"):
         dags._prepare(source, "d", "m")
@@ -1186,3 +1187,23 @@ def test_url_deadline_ends_a_slow_download(monkeypatch, head):
 
 def test_source_with_a_byte_order_mark_is_accepted():
     assert dags._prepare(b"\xef\xbb\xbfx = 1\n", "d", "m") == ("d.py", b"# m\nx = 1\n")
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        (str(512 << 20), 256 << 20),
+        (str(2 << 30), 1 << 30),
+        ("max\n", dags._SYNTAX_CHECK_MEMORY),
+        ("9223372036854771712", dags._SYNTAX_CHECK_MEMORY),
+        (None, dags._SYNTAX_CHECK_MEMORY),
+    ],
+)
+def test_syntax_check_memory_follows_the_container(
+    monkeypatch, tmp_path, content, expected
+):
+    path = tmp_path / "memory.max"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setattr(dags, "_CGROUP_MEMORY_LIMITS", (str(path),))
+    assert dags._syntax_check_memory() == expected

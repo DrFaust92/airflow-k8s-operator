@@ -63,9 +63,13 @@ _URL_MAX_REDIRECTS = 5
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 # Compiling can take over 300 times the size of the source, so Python sources are
-# checked in a separate process with this much memory, one at a time. The chart
-# limits the operator to 512 MiB.
-_SYNTAX_CHECK_MEMORY = 256 * 1024 * 1024
+# checked in a separate process with limited memory, one at a time: half of the
+# container's limit, or this much if that is unknown or unlimited.
+_SYNTAX_CHECK_MEMORY = 1024 * 1024 * 1024
+_CGROUP_MEMORY_LIMITS = (
+    "/sys/fs/cgroup/memory.max",
+    "/sys/fs/cgroup/memory/memory.limit_in_bytes",  # cgroup v1
+)
 _SYNTAX_CHECK_TIMEOUT = 60
 _SYNTAX_CHECK = """
 import resource, sys
@@ -78,10 +82,11 @@ try:
     # Syntax check only; compile() does not run the code.
     compile(sys.stdin.buffer.read().decode("utf-8"), name, "exec")
 except MemoryError:
-    sys.exit("it is too large or complex to check")
+    sys.exit("is too large or complex to check")
 except Exception as e:
     sys.exit(str(e))
 """
+_TOO_LARGE = "is too large or complex to check"
 _syntax_check_lock = threading.Lock()
 
 # The dag_id becomes the uploaded object/file name; forbid path separators and
@@ -343,13 +348,24 @@ def _resolve_source(source, namespace, logger) -> bytes:
     )
 
 
+def _syntax_check_memory() -> int:
+    for path in _CGROUP_MEMORY_LIMITS:
+        try:
+            limit = int(pathlib.Path(path).read_text())
+        except (OSError, ValueError):
+            continue  # not this cgroup version, or "max"
+        # cgroup v1 reports a huge number when there is no limit.
+        return min(limit // 2, 1 << 40) if limit < 1 << 50 else _SYNTAX_CHECK_MEMORY
+    return _SYNTAX_CHECK_MEMORY
+
+
 def _check_syntax(data: bytes, filename: str):
     with _syntax_check_lock:
         try:
             result = subprocess.run(
                 [
                     *(sys.executable, "-I", "-S", "-c", _SYNTAX_CHECK),
-                    *(filename, str(_SYNTAX_CHECK_MEMORY)),
+                    *(filename, str(_syntax_check_memory())),
                 ],
                 input=data,
                 capture_output=True,
@@ -362,7 +378,11 @@ def _check_syntax(data: bytes, filename: str):
     if result.returncode:
         # No message when a signal killed it, e.g. for its memory use.
         detail = result.stderr.decode(errors="replace").strip()[-500:]
-        detail = detail or "it is too large or complex to check"
+        if not detail or detail == _TOO_LARGE:
+            raise kopf.PermanentError(
+                f"spec.source {_TOO_LARGE}; raise the operator's memory limit, which "
+                f"the check may use half of"
+            )
         raise kopf.PermanentError(f"spec.source is not valid Python: {detail}")
 
 
