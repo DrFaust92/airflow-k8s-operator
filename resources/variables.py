@@ -112,7 +112,7 @@ def reconcile_variable(
     if not ownership.exists:
         logger.info(f"Variable {name} is not managed by this resource; skipping")
         return None
-    with track("variable", "update", logger, patch=patch):
+    with track("variable", "update", logger, patch=patch), ownership.lock:
         ownership.check()
         variable = _build_variable(name, spec, namespace, logger)
         try:

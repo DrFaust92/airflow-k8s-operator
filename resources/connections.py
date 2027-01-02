@@ -136,7 +136,7 @@ def reconcile_connection(
     if not ownership.exists:
         logger.info(f"Connection {name} is not managed by this resource; skipping")
         return None
-    with track("connection", "update", logger, patch=patch):
+    with track("connection", "update", logger, patch=patch), ownership.lock:
         ownership.check()
         connection = _build_connection(name, spec, namespace, logger)
         try:

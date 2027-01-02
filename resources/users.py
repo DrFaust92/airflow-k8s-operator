@@ -129,6 +129,7 @@ def reconcile_user(
     status=None,
     reason=None,
     meta=None,
+    old=None,
     **kwargs,
 ):
     username = _username(name, spec)
@@ -143,7 +144,12 @@ def reconcile_user(
     if not ownership.exists:
         logger.info(f"User {username} is not managed by this resource; skipping")
         return None
-    with track("user", "update", logger, patch=patch), _retry_unknown_roles():
+    with (
+        track("user", "update", logger, patch=patch),
+        _retry_unknown_roles(),
+        ownership.lock,
+    ):
+        ownership.migrate(_username(name, (old or {}).get("spec") or spec))
         if not auth_resources_allowed(namespace):
             raise auth_resources_denied("User", username, namespace)
         ownership.check()
@@ -157,7 +163,9 @@ def reconcile_user(
                 auth_manager_api.patch_user(username, user, update_mask=_PROFILE_FIELDS)
             raise
         try:
-            if version != (status or {}).get(PASSWORD_VERSION_KEY):
+            # Releases up to 0.13.0 stored only the resourceVersion.
+            sent = (status or {}).get(PASSWORD_VERSION_KEY)
+            if sent not in (version, version.rpartition("@")[2]):
                 logger.info(f"Password Secret for user {username} changed; updating")
                 auth_manager_api.patch_user(
                     username,

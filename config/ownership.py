@@ -2,7 +2,8 @@
 
 The create handler's result, which kopf stores under ``status.<handler id>``, is
 the ownership record: the object's name in Airflow, and whether the resource
-created it or adopted it. Records written by older releases hold only a message.
+created it or adopted it. Records written by 0.13.0 and earlier hold only a
+message, so for those some questions have no certain answer.
 """
 
 import collections
@@ -26,7 +27,12 @@ _LEGACY_MESSAGE = re.compile(r"(?:Role|User) (.+) created successfully\.")
 
 # One lock per object: Airflow 2's POST /variables overwrites instead of
 # answering 409, so two resources with one name must not both find it free.
+# They also keep a timer and an update handler from changing one object at once.
 _locks: dict = collections.defaultdict(threading.Lock)
+
+# Objects that a resource is known to have created or adopted, as (kind, name). An
+# unconfirmed create by another resource can't have made these.
+_confirmed: set = set()
 
 
 def is_deleting(meta) -> bool:
@@ -38,7 +44,8 @@ def is_deleting(meta) -> bool:
 def _outcome_unknown(exc: Exception) -> bool:
     """Whether Airflow may have carried out the request that raised ``exc``."""
     if isinstance(exc, ApiException):
-        return (exc.status or 0) >= 500
+        # From a proxy that lost the answer. Airflow's own errors change nothing.
+        return exc.status in (502, 504)
     if isinstance(exc, urllib3.exceptions.MaxRetryError):
         exc = exc.reason
     return isinstance(exc, urllib3.exceptions.HTTPError) and not isinstance(
@@ -72,15 +79,46 @@ class Ownership:
         record = record if isinstance(record, dict) else {}
         legacy = _LEGACY_MESSAGE.fullmatch(record.get("message") or "")
         self._name = record.get("name") or (legacy and legacy[1]) or self.name
+        self._named = "name" in record
         self._adopted = bool(record.get("adopted"))
+        self._origin_known = "adopted" in record
+
+    @property
+    def lock(self) -> threading.Lock:
+        """Held while the object is changed. Build the request inside it: kopf
+        keeps a timer's spec up to date, so that request is never outdated."""
+        return _locks[self.kind, self.name]
+
+    def migrate(self, previous: str):
+        """Add the name to a record that lacks it.
+
+        Older releases applied renames, so the name in their message may be
+        outdated. ``previous`` is the name before the change being handled.
+        """
+        if not self.exists or self._named:
+            return
+        if self._name != previous:
+            self.logger.warning(
+                f"{self.kind} {self._name} was renamed to {previous} under an older "
+                f"release; {self._name} may still exist in Airflow"
+            )
+        self._name, self._named = previous, True
+        self.patch.status[self.handler] = {"name": previous}
 
     def create(self, get: Callable, post: Callable, update: Callable) -> dict[str, Any]:
         """Create or adopt the object and return the ownership record."""
         if self.adopt and not adoption_allowed(self.namespace):
             raise adoption_denied(self.kind, self.name, self.namespace)
-        unconfirmed = self.status.get(UNCONFIRMED_KEY) == self.name
-        with _locks[self.kind, self.name]:
+        pending = self.status.get(UNCONFIRMED_KEY)
+        if pending and pending != self.name:
+            raise kopf.PermanentError(
+                f"{self.kind} {pending} may already have been created; restore the "
+                f"name, or delete this resource and create a new one"
+            )
+        with self.lock:
+            unconfirmed = bool(pending) and (self.kind, self.name) not in _confirmed
             adopted = self._create(get, post, update, unconfirmed)
+            _confirmed.add((self.kind, self.name))
         if UNCONFIRMED_KEY in self.status:
             self.patch.status[UNCONFIRMED_KEY] = None
         return {
@@ -93,7 +131,10 @@ class Ownership:
         try:
             get()
         except NotFoundException:
-            pass
+            # So an earlier attempt didn't create it either.
+            _confirmed.discard((self.kind, self.name))
+            if UNCONFIRMED_KEY in self.status:
+                self.patch.status[UNCONFIRMED_KEY] = None
         else:
             if unconfirmed:
                 self.logger.info(
@@ -151,13 +192,16 @@ class Ownership:
     def created(self) -> bool:
         """Whether this resource made the object, so its spec describes all of
         it. An adopted object can have values that no spec mentions."""
+        if not self._origin_known and self.adopt:
+            return False
         return self.exists and not self._adopted
 
     def deletable_name(self) -> str | None:
         """The object to delete with the resource, or None to leave it."""
         if not self.exists:
             # A create that got no answer may still have made the object.
-            return self.status.get(UNCONFIRMED_KEY)
+            pending = self.status.get(UNCONFIRMED_KEY)
+            return None if (self.kind, pending) in _confirmed else pending
         if self._adopted and not (
             self.adopt and self.kind_allowed and adoption_allowed(self.namespace)
         ):
