@@ -36,6 +36,7 @@ for _name in ("botocore", "boto3", "s3transfer", "google", "urllib3"):
 
 # Operator 0.5.0 and earlier used kopf's default finalizer. Nothing removes it
 # after an upgrade, so those resources would stay in Terminating.
+FINALIZER = "airflow.drfaust92/finalizer"
 OLD_FINALIZER = "kopf.zalando.org/KopfFinalizerMarker"
 
 # Longer values are kept as a digest in the last-handled annotation.
@@ -68,7 +69,7 @@ def configure(settings: kopf.OperatorSettings, **kwargs):
     # Keep kopf's own bookkeeping in annotations so it does not collide with the
     # structural CRD status schema (which prunes undeclared status fields). This
     # leaves ``status`` for the operator's user-facing phase/message.
-    settings.persistence.finalizer = "airflow.drfaust92/finalizer"
+    settings.persistence.finalizer = FINALIZER
     settings.persistence.progress_storage = kopf.AnnotationsProgressStorage(
         prefix="airflow.drfaust92"
     )
@@ -81,11 +82,28 @@ def configure(settings: kopf.OperatorSettings, **kwargs):
 @kopf.on.event("airflow.drfaust92", "v1beta1", "connections")
 @kopf.on.event("airflow.drfaust92", "v1beta1", "pools")
 @kopf.on.event("airflow.drfaust92", "v1beta1", "dags")
-def drop_old_finalizer(meta, patch, **kwargs):
-    finalizers = list(meta.get("finalizers") or [])
+def drop_old_finalizer(body, meta, patch, logger, **kwargs):
+    finalizers = meta.get("finalizers") or []
+    if OLD_FINALIZER not in finalizers:
+        return
+    if meta.get("deletionTimestamp") and FINALIZER not in finalizers:
+        # kopf runs no delete handler without our finalizer, and Kubernetes
+        # doesn't allow adding one now. Whether this resource created its Airflow
+        # object is unknown too, because those releases didn't record it.
+        message = (
+            "Deleted before this operator version took over, so its object in "
+            "Airflow was not deleted; remove it by hand if it is no longer needed"
+        )
+        logger.warning(message)
+        kopf.warn(body, reason="ObjectLeftBehind", message=message)
+    # A function, so that kopf rejects it if the finalizers changed meanwhile.
+    patch.fns.append(_remove_old_finalizer)
+
+
+def _remove_old_finalizer(body):
+    finalizers = body.get("metadata", {}).get("finalizers", [])
     if OLD_FINALIZER in finalizers:
         finalizers.remove(OLD_FINALIZER)
-        patch.metadata["finalizers"] = finalizers
 
 
 @kopf.on.probe(id="now")
