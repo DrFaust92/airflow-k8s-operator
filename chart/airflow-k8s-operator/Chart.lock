@@ -1,6 +1,6 @@
 dependencies:
 - name: airflow-k8s-operator-crds
   repository: file://../airflow-k8s-operator-crds
-  version: 0.11.0
-digest: sha256:4ade643902b3baf6b62fc8b93ef0e5d11435ad198d8e017ea1d744116d961621
-generated: "2027-01-01T22:51:27.736283-05:00"
+  version: 0.11.1
+digest: sha256:15a48d9e5bf645189d52ccf58d8d87187239e142b66d6960d03c31d500c4de59
+generated: "2027-01-02T01:11:09.923074-05:00"
