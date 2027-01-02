@@ -33,7 +33,7 @@ from config.dag_storage import (
     source_allowed,
 )
 from config.k8s_configmap import get_config_map_value
-from config.metrics import MANAGED_RESOURCES
+from config.metrics import set_managed
 from config.ownership import is_deleting
 from config.reconcile import (
     DELETE_MAX_RETRIES,
@@ -602,7 +602,7 @@ def create_dag(spec, name, namespace, logger, patch, status=None, meta=None, **k
     logger.info(f"Adopting Airflow DAG: {name}")
     with track("dag", "create", logger, patch=patch):
         _patch_dag(name, spec, namespace, logger, patch, status, meta)
-        MANAGED_RESOURCES.labels(resource_type="dag").inc()
+    set_managed("dag", kwargs.get("uid"), True)
     return {"message": f"DAG {name} adopted successfully."}
 
 
@@ -621,6 +621,7 @@ def reconcile_dag(
     logger.info(f"Reconciling Airflow DAG: {name}")
     with track("dag", "update", logger, patch=patch):
         _patch_dag(name, spec, namespace, logger, patch, status, meta)
+    set_managed("dag", kwargs.get("uid"), True)
     return {"message": f"DAG {name} reconciled successfully."}
 
 
@@ -690,4 +691,4 @@ def delete_dag(
                 raise
         else:
             logger.info(f"Leaving DAG {name} in Airflow")
-        MANAGED_RESOURCES.labels(resource_type="dag").dec()
+        set_managed("dag", kwargs.get("uid"), False)

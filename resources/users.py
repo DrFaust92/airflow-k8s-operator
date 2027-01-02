@@ -6,7 +6,7 @@ from airflow_client.client.exceptions import ApiException, NotFoundException
 from config.auth_manager import AuthManagerApi
 from config.base import OPERATOR_RECONCILE_INTERVAL, OPERATOR_RECONCILE_INTERVAL_DELAY
 from config.k8s_secret import get_secret_value_with_version
-from config.metrics import MANAGED_RESOURCES
+from config.metrics import set_managed
 from config.ownership import Ownership, is_deleting, should_create
 from config.reconcile import (
     DELETE_MAX_RETRIES,
@@ -100,7 +100,6 @@ def _create(ownership, spec, username, namespace, patch) -> dict:
             ),
         )
     patch.status[PASSWORD_VERSION_KEY] = version
-    MANAGED_RESOURCES.labels(resource_type="user").inc()
     return record
 
 
@@ -110,7 +109,9 @@ def create_user(spec, name, namespace, logger, patch, status=None, **kwargs):
     logger.info(f"Creating Airflow User: {username}")
     ownership = _ownership(spec, username, namespace, status, logger, patch)
     with track("user", "create", logger, patch=patch):
-        return _create(ownership, spec, username, namespace, patch)
+        record = _create(ownership, spec, username, namespace, patch)
+    set_managed("user", kwargs.get("uid"), True)
+    return record
 
 
 @kopf.on.resume(*_RESOURCE)
@@ -140,10 +141,12 @@ def reconcile_user(
             patch.status["create_user"] = _create(
                 ownership, spec, username, namespace, patch
             )
+        set_managed("user", kwargs.get("uid"), True)
         return None
     if not ownership.exists:
         logger.info(f"User {username} is not managed by this resource; skipping")
         return None
+    set_managed("user", kwargs.get("uid"), True)
     with (
         track("user", "update", logger, patch=patch),
         _retry_unknown_roles(),
@@ -212,4 +215,4 @@ def delete_user(spec, name, namespace, logger, retry=0, status=None, **kwargs):
             auth_manager_api.delete_user(username)
         except NotFoundException:
             logger.info(f"User {username} already absent in Airflow")
-        MANAGED_RESOURCES.labels(resource_type="user").dec()
+        set_managed("user", kwargs.get("uid"), False)

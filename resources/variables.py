@@ -10,7 +10,7 @@ from config.base import (
 )
 from config.client import api_client
 from config.k8s_secret import resolve_value
-from config.metrics import MANAGED_RESOURCES
+from config.metrics import set_managed
 from config.ownership import Ownership, is_deleting, should_create
 from config.reconcile import DELETE_MAX_RETRIES, track
 from resources.schemas import VariableSpec
@@ -69,7 +69,6 @@ def _create(ownership, spec, name, namespace, logger) -> dict:
             variable_key=name, variable=variable, _preload_content=False
         ),
     )
-    MANAGED_RESOURCES.labels(resource_type="variable").inc()
     return record
 
 
@@ -78,7 +77,9 @@ def create_variable(spec, name, namespace, logger, patch, status=None, **kwargs)
     logger.info(f"Creating Airflow Variable: {name}")
     ownership = _ownership(spec, name, namespace, status, logger, patch)
     with track("variable", "create", logger, patch=patch):
-        return _create(ownership, spec, name, namespace, logger)
+        record = _create(ownership, spec, name, namespace, logger)
+    set_managed("variable", kwargs.get("uid"), True)
+    return record
 
 
 @kopf.on.resume("airflow.drfaust92", "v1beta1", "variables")
@@ -108,10 +109,12 @@ def reconcile_variable(
             patch.status["create_variable"] = _create(
                 ownership, spec, name, namespace, logger
             )
+        set_managed("variable", kwargs.get("uid"), True)
         return None
     if not ownership.exists:
         logger.info(f"Variable {name} is not managed by this resource; skipping")
         return None
+    set_managed("variable", kwargs.get("uid"), True)
     with track("variable", "update", logger, patch=patch), ownership.lock:
         ownership.check()
         variable = _build_variable(name, spec, namespace, logger)
@@ -156,4 +159,4 @@ def delete_variable(spec, name, namespace, logger, retry=0, status=None, **kwarg
             variables_api.delete_variable(variable_key=name, _preload_content=False)
         except NotFoundException:
             logger.info(f"Variable {name} already absent in Airflow")
-        MANAGED_RESOURCES.labels(resource_type="variable").dec()
+        set_managed("variable", kwargs.get("uid"), False)
