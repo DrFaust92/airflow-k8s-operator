@@ -42,12 +42,33 @@ def test_large_values_are_tracked_by_digest():
     assert essence("x = 1")["spec"]["source"]["code"] == "x = 1"
 
 
-def test_finalizer_of_old_releases_is_dropped():
-    def drop(finalizers):
-        patch = SimpleNamespace(metadata={})
-        main.drop_old_finalizer(meta={"finalizers": finalizers}, patch=patch)
-        return patch.metadata
-
-    ours = "airflow.drfaust92/finalizer"
-    assert drop([main.OLD_FINALIZER, ours]) == {"finalizers": [ours]}
-    assert drop([ours]) == {}
+@pytest.mark.parametrize(
+    "finalizers, deleted, left, warned",
+    [
+        ([main.OLD_FINALIZER, main.FINALIZER], False, [main.FINALIZER], False),
+        ([main.OLD_FINALIZER, main.FINALIZER], True, [main.FINALIZER], False),
+        # Our delete handler never runs for this one.
+        ([main.OLD_FINALIZER], True, [], True),
+        ([main.FINALIZER], False, None, False),
+    ],
+)
+def test_finalizer_of_old_releases_is_dropped(
+    monkeypatch, finalizers, deleted, left, warned
+):
+    events = []
+    monkeypatch.setattr(kopf, "warn", lambda body, **kw: events.append(kw["reason"]))
+    meta = {"finalizers": finalizers}
+    if deleted:
+        meta["deletionTimestamp"] = "2027-01-01T00:00:00Z"
+    patch = SimpleNamespace(fns=[])
+    main.drop_old_finalizer(
+        body={}, meta=meta, patch=patch, logger=logging.getLogger("test")
+    )
+    assert bool(events) is warned
+    if left is None:
+        assert patch.fns == []
+        return
+    # Applied to the newest version, which has someone else's finalizer too.
+    newest = {"metadata": {"finalizers": [*finalizers, "other"]}}
+    patch.fns[0](newest)
+    assert newest["metadata"]["finalizers"] == [*left, "other"]
