@@ -43,8 +43,11 @@ jobs:
       
       - name: Install Airflow
         run: |
-          # Airflow v2 (v1 API)
+          # Airflow v2 (v1 API): the last chart made for Airflow 2, with the
+          # latest 2.x instead of its default 2.10.5
           helm upgrade --install airflow ./airflow-1.16.0.tgz \
+            --set airflowVersion=2.11.2 \
+            --set defaultAirflowTag=2.11.2 \
             --set postgresql.image.repository=bitnamilegacy/postgresql \
             --set postgresql.image.tag=16.1.0-debian-11-r15 \
             --set executor=KubernetesExecutor \
