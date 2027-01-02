@@ -3,7 +3,7 @@ from airflow_client.client.exceptions import NotFoundException
 
 from config.auth_manager import AuthManagerApi
 from config.base import OPERATOR_RECONCILE_INTERVAL, OPERATOR_RECONCILE_INTERVAL_DELAY
-from config.metrics import MANAGED_RESOURCES
+from config.metrics import set_managed
 from config.ownership import Ownership, is_deleting, should_create
 from config.reconcile import (
     DELETE_MAX_RETRIES,
@@ -87,7 +87,6 @@ def _create(ownership, spec, role_name, namespace, patch) -> dict:
         update=lambda: auth_manager_api.patch_role(role_name, role),
     )
     patch.status[GRANTED_KEY] = sorted(_permissions(role))
-    MANAGED_RESOURCES.labels(resource_type="role").inc()
     return record
 
 
@@ -97,7 +96,9 @@ def create_role(spec, name, namespace, logger, patch, status=None, **kwargs):
     logger.info(f"Creating Airflow Role: {role_name}")
     ownership = _ownership(spec, role_name, namespace, status, logger, patch)
     with track("role", "create", logger, patch=patch):
-        return _create(ownership, spec, role_name, namespace, patch)
+        record = _create(ownership, spec, role_name, namespace, patch)
+    set_managed("role", kwargs.get("uid"), True)
+    return record
 
 
 @kopf.on.resume(*_RESOURCE)
@@ -127,10 +128,12 @@ def reconcile_role(
             patch.status["create_role"] = _create(
                 ownership, spec, role_name, namespace, patch
             )
+        set_managed("role", kwargs.get("uid"), True)
         return None
     if not ownership.exists:
         logger.info(f"Role {role_name} is not managed by this resource; skipping")
         return None
+    set_managed("role", kwargs.get("uid"), True)
     with track("role", "update", logger, patch=patch), ownership.lock:
         ownership.migrate(_role_name(name, (old or {}).get("spec") or spec))
         if not auth_resources_allowed(namespace):
@@ -177,4 +180,4 @@ def delete_role(spec, name, namespace, logger, retry=0, status=None, **kwargs):
             auth_manager_api.delete_role(role_name)
         except NotFoundException:
             logger.info(f"Role {role_name} already absent in Airflow")
-        MANAGED_RESOURCES.labels(resource_type="role").dec()
+        set_managed("role", kwargs.get("uid"), False)

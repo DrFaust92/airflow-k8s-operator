@@ -1,3 +1,6 @@
+import collections
+import threading
+
 import prometheus_client as prometheus
 
 # Core reconciliation metrics
@@ -55,3 +58,16 @@ AUTH_FAILURES = prometheus.Counter(
     "Total number of authentication failures",
     ["auth_type"],
 )
+
+# The uids behind MANAGED_RESOURCES. Counting them, not creates and deletes, gives
+# the right number after a restart, when existing resources are only reconciled.
+_managed: dict = collections.defaultdict(set)
+_managed_lock = threading.Lock()
+
+
+def set_managed(resource_type: str, uid, managed: bool):
+    """Record whether the resource with this uid manages an Airflow object."""
+    with _managed_lock:
+        uids = _managed[resource_type]
+        uids.add(uid) if managed else uids.discard(uid)
+        MANAGED_RESOURCES.labels(resource_type=resource_type).set(len(uids))

@@ -11,7 +11,7 @@ from config.base import (
     OPERATOR_RECONCILE_INTERVAL_DELAY,
 )
 from config.client import api_client
-from config.metrics import MANAGED_RESOURCES
+from config.metrics import set_managed
 from config.ownership import Ownership, is_deleting, should_create
 from config.reconcile import DELETE_MAX_RETRIES, track
 from resources.schemas import PoolSpec
@@ -68,7 +68,6 @@ def _create(ownership, spec, name, namespace, logger) -> dict:
         post=lambda: pools_api.post_pool(pool, _preload_content=False),
         update=lambda: _patch_pool(name, pool, created=False),
     )
-    MANAGED_RESOURCES.labels(resource_type="pool").inc()
     return record
 
 
@@ -77,7 +76,9 @@ def create_pool(spec, name, namespace, logger, patch, status=None, **kwargs):
     logger.info(f"Creating Airflow Pool: {name}")
     ownership = _ownership(spec, name, namespace, status, logger, patch)
     with track("pool", "create", logger, patch=patch):
-        return _create(ownership, spec, name, namespace, logger)
+        record = _create(ownership, spec, name, namespace, logger)
+    set_managed("pool", kwargs.get("uid"), True)
+    return record
 
 
 @kopf.on.resume("airflow.drfaust92", "v1beta1", "pools")
@@ -107,10 +108,12 @@ def reconcile_pool(
             patch.status["create_pool"] = _create(
                 ownership, spec, name, namespace, logger
             )
+        set_managed("pool", kwargs.get("uid"), True)
         return None
     if not ownership.exists:
         logger.info(f"Pool {name} is not managed by this resource; skipping")
         return None
+    set_managed("pool", kwargs.get("uid"), True)
     with track("pool", "update", logger, patch=patch), ownership.lock:
         ownership.check()
         pool = _build_pool(name, spec)
@@ -149,4 +152,4 @@ def delete_pool(spec, name, namespace, logger, retry=0, status=None, **kwargs):
             pools_api.delete_pool(pool_name=name, _preload_content=False)
         except NotFoundException:
             logger.info(f"Pool {name} already absent in Airflow")
-        MANAGED_RESOURCES.labels(resource_type="pool").dec()
+        set_managed("pool", kwargs.get("uid"), False)
