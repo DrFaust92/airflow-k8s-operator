@@ -192,7 +192,13 @@ def delete_user(spec, name, namespace, logger, retry=0, status=None, **kwargs):
         return
     logger.info(f"Deleting Airflow User: {username}")
     with track(
-        "user", "delete", logger, delay=10, retry=retry, max_retries=DELETE_MAX_RETRIES
+        "user",
+        "delete",
+        logger,
+        delay=10,
+        retry=retry,
+        max_retries=DELETE_MAX_RETRIES,
+        body=kwargs.get("body"),
     ):
         try:
             auth_manager_api.delete_user(username)

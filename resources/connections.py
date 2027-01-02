@@ -186,6 +186,7 @@ def delete_connection(spec, name, namespace, logger, retry=0, status=None, **kwa
         delay=10,
         retry=retry,
         max_retries=DELETE_MAX_RETRIES,
+        body=kwargs.get("body"),
     ):
         try:
             connections_api.delete_connection(

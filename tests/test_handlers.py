@@ -1182,3 +1182,7 @@ def test_url_deadline_ends_a_slow_download(monkeypatch, head):
     with pytest.raises(kopf.TemporaryError, match="took longer"):
         dags._fetch_url(f"http://example.test:{server.getsockname()[1]}/d.py")
     assert time.monotonic() - start < 5
+
+
+def test_source_with_a_byte_order_mark_is_accepted():
+    assert dags._prepare(b"\xef\xbb\xbfx = 1\n", "d", "m") == ("d.py", b"# m\nx = 1\n")
