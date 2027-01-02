@@ -2,10 +2,13 @@ import hashlib
 import io
 import ipaddress
 import json
+import os
 import pathlib
 import re
 import socket
-import time
+import subprocess
+import sys
+import threading
 import urllib.parse
 import zipfile
 
@@ -15,6 +18,7 @@ import urllib3
 from airflow_client.client.api.dag_api import DAGApi
 from airflow_client.client.exceptions import NotFoundException
 from airflow_client.client.model.dag import DAG
+from urllib3.connection import HTTPConnection, HTTPSConnection
 
 from config.base import (
     OPERATOR_RECONCILE_INTERVAL,
@@ -51,10 +55,33 @@ DELETE_RECORD_KEY = "deleteDagRecord"
 _ZIP_MAGIC = b"PK\x03\x04"
 _URL_CONNECT_TIMEOUT = 10
 _URL_READ_TIMEOUT = 30
-# Bounds the whole download, so a server dripping bytes can't hold a handler.
+# Bounds the whole download. The read timeout alone doesn't: it starts again with
+# every byte that arrives.
 _URL_DEADLINE = 120
 _URL_MAX_REDIRECTS = 5
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+# Compiling can take over 300 times the size of the source, so Python sources are
+# checked in a separate process with this much memory, one at a time. The chart
+# limits the operator to 512 MiB.
+_SYNTAX_CHECK_MEMORY = 256 * 1024 * 1024
+_SYNTAX_CHECK_TIMEOUT = 60
+_SYNTAX_CHECK = """
+import resource, sys
+name, limit = sys.argv[1], int(sys.argv[2])
+try:
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+except (OSError, ValueError):
+    pass  # not supported on macOS
+try:
+    # Syntax check only; compile() does not run the code.
+    compile(sys.stdin.buffer.read().decode("utf-8"), name, "exec")
+except MemoryError:
+    sys.exit("it is too large or complex to check")
+except Exception as e:
+    sys.exit(str(e))
+"""
+_syntax_check_lock = threading.Lock()
 
 # The dag_id becomes the uploaded object/file name; forbid path separators and
 # anything else that could traverse out of the DAGs destination. 250 is
@@ -130,7 +157,58 @@ def _resolve(host: str, port: int) -> str:
     return addresses[0]
 
 
-def _open(url: str):
+class _Deadline:
+    """Ends every connection it watches after ``seconds``, which wakes up a
+    thread that is blocked reading from one of them."""
+
+    def __init__(self, seconds: float):
+        self.expired = False
+        self._sockets: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._timer.cancel()
+        with self._lock:
+            for sock in self._sockets:
+                sock.close()
+            self._sockets.clear()
+
+    def watch(self, sock: socket.socket):
+        # A duplicate, because TLS replaces the original socket object. Shutting
+        # down either one ends the connection.
+        with self._lock:
+            self._sockets.append(sock.dup())
+        if self.expired:
+            self._expire()
+
+    def _expire(self):
+        self.expired = True
+        with self._lock:
+            for sock in self._sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # already closed by the server
+
+    def connection_class(self, base):
+        deadline = self
+
+        class WatchedConnection(base):
+            def _new_conn(self):
+                sock = super()._new_conn()
+                deadline.watch(sock)
+                return sock
+
+        return WatchedConnection
+
+
+def _open(url: str, deadline: _Deadline):
     """Issue one GET for ``url`` against a vetted address. Returns the
     unread response and its pool, which the caller must release."""
     parsed = urllib.parse.urlparse(url)
@@ -156,8 +234,10 @@ def _open(url: str):
             server_hostname=host,
             assert_hostname=host,
         )
+        pool.ConnectionCls = deadline.connection_class(HTTPSConnection)
     else:
         pool = urllib3.HTTPConnectionPool(address, port, timeout=timeout, retries=False)
+        pool.ConnectionCls = deadline.connection_class(HTTPConnection)
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
@@ -176,10 +256,26 @@ def _open(url: str):
 
 
 def _fetch_url(url: str) -> bytes:
+    too_slow = kopf.TemporaryError(
+        f"Fetching {_redact(url)} took longer than {_URL_DEADLINE}s", delay=60
+    )
+    with _Deadline(_URL_DEADLINE) as deadline:
+        try:
+            data = _download(url, deadline)
+        except (urllib3.exceptions.HTTPError, OSError) as e:
+            if deadline.expired:
+                raise too_slow from e
+            raise
+        # Without a Content-Length, a cut connection looks like the end.
+        if deadline.expired:
+            raise too_slow
+        return data
+
+
+def _download(url: str, deadline: _Deadline) -> bytes:
     # Redirects are followed manually so every hop passes the address check.
-    deadline = time.monotonic() + _URL_DEADLINE
     for _ in range(_URL_MAX_REDIRECTS + 1):
-        resp, pool = _open(url)
+        resp, pool = _open(url, deadline)
         try:
             if resp.status in _REDIRECT_STATUSES:
                 location = resp.headers.get("location")
@@ -199,11 +295,6 @@ def _fetch_url(url: str) -> bytes:
                 if len(data) > MAX_OBJECT_BYTES:
                     raise kopf.PermanentError(
                         f"spec.source.url content exceeds {MAX_OBJECT_BYTES} bytes"
-                    )
-                if time.monotonic() > deadline:
-                    raise kopf.TemporaryError(
-                        f"Fetching {_redact(url)} took longer than {_URL_DEADLINE}s",
-                        delay=60,
                     )
             return bytes(data)
         finally:
@@ -251,6 +342,29 @@ def _resolve_source(source, namespace, logger) -> bytes:
     )
 
 
+def _check_syntax(data: bytes, filename: str):
+    with _syntax_check_lock:
+        try:
+            result = subprocess.run(
+                [
+                    *(sys.executable, "-I", "-S", "-c", _SYNTAX_CHECK),
+                    *(filename, str(_SYNTAX_CHECK_MEMORY)),
+                ],
+                input=data,
+                capture_output=True,
+                timeout=_SYNTAX_CHECK_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise kopf.PermanentError(
+                f"spec.source could not be checked within {_SYNTAX_CHECK_TIMEOUT}s"
+            ) from e
+    if result.returncode:
+        # No message when a signal killed it, e.g. for its memory use.
+        detail = result.stderr.decode(errors="replace").strip()[-500:]
+        detail = detail or "it is too large or complex to check"
+        raise kopf.PermanentError(f"spec.source is not valid Python: {detail}")
+
+
 def _prepare(data: bytes, dag_id: str, marker: str) -> tuple[str, bytes]:
     """Validate the source and embed the ownership marker.
 
@@ -263,6 +377,8 @@ def _prepare(data: bytes, dag_id: str, marker: str) -> tuple[str, bytes]:
     if data[:4] == _ZIP_MAGIC:
         buf = io.BytesIO(data)
         try:
+            # Append mode would add an empty archive to data that isn't one.
+            zipfile.ZipFile(buf).close()
             with zipfile.ZipFile(buf, "a") as zf:
                 zf.comment = marker.encode("utf-8")
         except zipfile.BadZipFile as e:
@@ -270,17 +386,9 @@ def _prepare(data: bytes, dag_id: str, marker: str) -> tuple[str, bytes]:
         return f"{dag_id}.zip", buf.getvalue()
     try:
         text = data.decode("utf-8")
-        # Syntax check only; compile() does not run the code. Deeply nested
-        # input raises RecursionError/MemoryError rather than SyntaxError.
-        compile(text, f"{dag_id}.py", "exec")
-    except (
-        UnicodeDecodeError,
-        SyntaxError,
-        ValueError,
-        RecursionError,
-        MemoryError,
-    ) as e:
+    except UnicodeDecodeError as e:
         raise kopf.PermanentError(f"spec.source is not valid Python: {e}")
+    _check_syntax(data, f"{dag_id}.py")
     return f"{dag_id}.py", f"# {marker}\n{text}".encode("utf-8")
 
 
@@ -377,7 +485,11 @@ def _fileloc(dag_id: str) -> str:
 
 def _defined_by(fileloc: str, filename: str) -> bool:
     # A packaged DAG's fileloc is the zip path plus the module inside it.
-    return filename in pathlib.PurePosixPath(fileloc).parts
+    path = pathlib.PurePosixPath(fileloc)
+    folder = os.getenv("AIRFLOW_DAGS_FOLDER")
+    if folder:
+        return path.is_relative_to(pathlib.PurePosixPath(folder) / filename)
+    return filename in path.parts
 
 
 def _require_own_file(dag_id: str, filename: str):

@@ -171,6 +171,11 @@ operator:
   # s3://bucket/prefix, or file:///path (e.g. a PVC added via volumes/volumeMounts).
   # Empty disables DAG upload; Dag resources then adopt existing DAGs only.
   dagsUri: ""
+  # -- (string) path where Airflow sees the files uploaded to dagsUri (e.g.
+  # /opt/airflow/dags). When set, a Dag resource manages a DAG only if Airflow
+  # loaded it from exactly its uploaded file; otherwise a file with the same name
+  # in another folder matches too.
+  dagsFolder: ""
   # -- (list) gs:// or s3:// prefixes that Dag spec.source.objectRef may copy
   # from (e.g. gs://staging-bucket/dags/). objectRef reads with the operator's
   # credentials, so it is denied when this is empty.

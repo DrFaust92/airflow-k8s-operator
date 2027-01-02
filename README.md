@@ -479,6 +479,17 @@ Deleting the resource removes the file it uploaded. The DAG record (and its run
 history) stays in Airflow unless `spec.deleteDag: true` is set. Without
 `spec.source`, a `Dag` resource adopts an existing DAG only.
 
+The operator manages an uploaded DAG only once Airflow has loaded it from the
+uploaded file. Set `operator.dagsFolder` (env `AIRFLOW_DAGS_FOLDER`) to the path
+where Airflow sees the files in `operator.dagsUri`, for example
+`/opt/airflow/dags`, to check the whole path. Without it only the file name is
+compared, so a file with the same name in another folder matches too.
+
+On S3, the operator needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject`
+on the DAGs prefix, and `s3:ListBucket` on the bucket. Without `s3:ListBucket`,
+S3 answers 403 instead of 404 for a file that doesn't exist yet, and the first
+upload fails.
+
 Security notes: a `Dag` resource delivers executable code to your Airflow
 workers, so RBAC on the `dags.airflow.drfaust92` resource is the trust
 boundary — grant create/update on it as deliberately as you would grant push
