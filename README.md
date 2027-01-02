@@ -506,7 +506,9 @@ access to your DAGs repo. Upload is off unless `operator.dagsUri` is set.
   in IPv6), and the operator connects to the address it checked. Proxy
   environment variables are ignored, at most 5 redirects are followed (each
   re-checked), and downloads are capped at 50MB and 120 seconds.
-- Every source is capped at 50MB.
+- Every source is capped at 50MB. The syntax check of a Python source may use half
+  of the operator's memory limit (`resources.limits.memory`), so a generated file
+  of several megabytes can need a higher limit.
 - An uploaded file can define any `dag_id`, not just `spec.dagId`, so it can
   collide with another DAG in the same Airflow. The operator can't prevent
   that without running the code.
