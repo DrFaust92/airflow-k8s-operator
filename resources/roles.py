@@ -116,6 +116,7 @@ def reconcile_role(
     status=None,
     reason=None,
     meta=None,
+    old=None,
     **kwargs,
 ):
     role_name = _role_name(name, spec)
@@ -130,7 +131,8 @@ def reconcile_role(
     if not ownership.exists:
         logger.info(f"Role {role_name} is not managed by this resource; skipping")
         return None
-    with track("role", "update", logger, patch=patch):
+    with track("role", "update", logger, patch=patch), ownership.lock:
+        ownership.migrate(_role_name(name, (old or {}).get("spec") or spec))
         if not auth_resources_allowed(namespace):
             raise auth_resources_denied("Role", role_name, namespace)
         ownership.check()

@@ -156,7 +156,9 @@ def test_create_user_sends_password_and_records_secret_version(user_api):
     assert "s3cret" not in str(patch.status)
 
 
-def test_reconcile_user_omits_password_when_secret_unchanged(user_api):
+# Releases up to 0.13.0 stored only the resourceVersion.
+@pytest.mark.parametrize("recorded", ["jane/password@v1", "v1"])
+def test_reconcile_user_omits_password_when_secret_unchanged(user_api, recorded):
     users.reconcile_user(
         spec=USER_SPEC,
         name="jane",
@@ -165,7 +167,7 @@ def test_reconcile_user_omits_password_when_secret_unchanged(user_api):
         patch=_patch(),
         status={
             "create_user": {"message": "created"},
-            "passwordSecretVersion": "jane/password@v1",
+            "passwordSecretVersion": recorded,
         },
     )
     args, kwargs = user_api.patch_user.call_args

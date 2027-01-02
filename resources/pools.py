@@ -111,7 +111,7 @@ def reconcile_pool(
     if not ownership.exists:
         logger.info(f"Pool {name} is not managed by this resource; skipping")
         return None
-    with track("pool", "update", logger, patch=patch):
+    with track("pool", "update", logger, patch=patch), ownership.lock:
         ownership.check()
         pool = _build_pool(name, spec)
         try:

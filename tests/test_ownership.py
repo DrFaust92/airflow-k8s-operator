@@ -201,7 +201,8 @@ def test_renamed_role_keeps_to_the_object_it_created(monkeypatch, record):
     spec = {"name": "other", "actions": []}
     status = {"create_role": record}
     with pytest.raises(kopf.PermanentError, match="can't be renamed"):
-        roles.reconcile_role(**_args(spec, status=status, reason="update"))
+        old = {"spec": {**spec, "name": "team-role"}}
+        roles.reconcile_role(**_args(spec, status=status, reason="update", old=old))
     api.patch_role.assert_not_called()
 
     _delete(roles.delete_role, spec=spec, status=status)
