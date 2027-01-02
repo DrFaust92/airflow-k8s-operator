@@ -1,3 +1,12 @@
+{{- /* The chart's own /tmp makes way for a volume the user mounts there. */}}
+{{- $tmpVolume := "tmp" }}
+{{- range .Values.volumes }}
+{{- if eq .name "tmp" }}{{ $tmpVolume = "operator-tmp" }}{{ end }}
+{{- end }}
+{{- $mountTmp := true }}
+{{- range .Values.volumeMounts }}
+{{- if eq (trimSuffix "/" .mountPath) "/tmp" }}{{ $mountTmp = false }}{{ end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,7 +50,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        - name: {{ .Chart.Name }}
+        - name: airflow-k8s-operator
           {{- with .Values.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
@@ -126,13 +135,15 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
-            - name: tmp
+            {{- if $mountTmp }}
+            - name: {{ $tmpVolume }}
               mountPath: /tmp
+            {{- end }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
-        - name: tmp
+        - name: {{ $tmpVolume }}
           emptyDir: {}
         {{- with .Values.volumes }}
         {{- toYaml . | nindent 8 }}

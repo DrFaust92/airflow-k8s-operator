@@ -64,7 +64,7 @@ podSecurityContext:
     type: RuntimeDefault
 
 # -- (map) container security context. The root filesystem is read-only; /tmp
-# is an emptyDir.
+# is an emptyDir unless volumeMounts mounts something there.
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
@@ -106,12 +106,16 @@ volumeMounts:
 ## Container environment variables
 ## - Provide a list of environment variables to set in the container.
 ## - Each item should be a mapping with `name` and either `value` or a valueFrom reference.
+## - Don't repeat a variable that the chart sets from another value: AIRFLOW_HOST (operator.airflowHost),
+##   METRICS_PORT (metricsPort), AIRFLOW_ADOPT_NAMESPACES (operator.adoptNamespaces) and LIVENESS_PROBE
+##   (operator.livenessProbeAddress) always, and the ones for other `operator` values once those are set.
 ## - Example items are shown below.
 # -- (list) environment variables for the container (name/value entries)
 env:
   []
-  # - name: AIRFLOW_HOST
-  #   value: "http://airflow-webserver:8080"
+  # Airflow 3:
+  # - name: AIRFLOW_API_BASE_URL
+  #   value: "/api/v2"
   # - name: AIRFLOW_USERNAME
   #   valueFrom:
   #     secretKeyRef:
@@ -159,7 +163,8 @@ podMonitor:
   labels: {}
   # -- (string) scrape interval for the PodMonitor
   interval: "30s"
-  # -- (string) scrape timeout for the PodMonitor
+  # -- (string) scrape timeout for the PodMonitor. It can't be longer than the
+  # interval: the Prometheus Operator ignores such a PodMonitor.
   timeout: "10s"
   # -- (string) metrics path for the PodMonitor
   path: ""
