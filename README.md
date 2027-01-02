@@ -241,9 +241,41 @@ kind delete cluster
 
 Install the operator from an OCI registry.
 
+The operator needs credentials for Airflow and exits at startup without them. Put
+them in a Secret first:
+
 ```bash
+kubectl create namespace airflow-operator
+kubectl create secret generic airflow-basic-auth --namespace airflow-operator \
+    --from-literal=AIRFLOW_USERNAME=<user> --from-literal=AIRFLOW_PASSWORD=<password>
+
 # install or upgrade the operator from an OCI chart reference
-helm upgrade --install airflow-operator oci://ghcr.io/drfaust92/charts/airflow-k8s-operator --set operator.airflowHost=airflow.example.com --namespace airflow-operator --create-namespace
+helm upgrade --install airflow-operator oci://ghcr.io/drfaust92/charts/airflow-k8s-operator \
+    --namespace airflow-operator \
+    --set operator.airflowHost=http://airflow.example.com \
+    --set operator.basicAuthSecret.enabled=true
+```
+
+For Airflow 3, also add
+`--set 'env[0].name=AIRFLOW_API_BASE_URL' --set 'env[0].value=/api/v2'`. See
+[Authentication](#authentication) for the other ways to log in.
+
+### Uninstalling
+
+Every custom resource has a finalizer that only a running operator removes, so
+delete the resources before the operator:
+
+1. Delete the custom resources and wait until they are gone.
+2. Uninstall the release.
+3. Delete the namespace, if you want to.
+
+Deleting a namespace that holds both the operator and its resources can leave it
+in `Terminating`, because the operator may stop first. To release a resource whose
+operator is gone, without changing anything in Airflow:
+
+```bash
+kubectl patch variables.airflow.drfaust92 <name> -n <namespace> \
+    --type=merge -p '{"metadata":{"finalizers":null}}'
 ```
 
 ### Multi-tenancy (multiple Airflows on one cluster)
@@ -253,6 +285,10 @@ watches every namespace and talks to a single Airflow. To run **multiple
 Airflows on the same cluster**, deploy one operator per namespace with
 `scope: namespaced` — each release watches only its own namespace (with
 namespaced RBAC) and points at its own `operator.airflowHost`.
+
+Don't combine the two scopes. A `scope: cluster` operator also acts on the
+namespaces that have their own operator, so their resources would be applied to
+both Airflows.
 
 The CRDs are cluster-scoped and shared, and ship as their own
 `airflow-k8s-operator-crds` chart. Install them once, then deploy each tenant
@@ -264,15 +300,18 @@ helm upgrade --install airflow-crds oci://ghcr.io/drfaust92/charts/airflow-k8s-o
 
 # 2) One operator release per tenant namespace, each with its own Airflow.
 #    crds.create=false skips the bundled CRD subchart (installed in step 1).
+#    Each namespace needs its own airflow-basic-auth Secret (see Installation).
 helm upgrade --install airflow-tenant-a oci://ghcr.io/drfaust92/charts/airflow-k8s-operator \
     --namespace tenant-a --create-namespace \
     --set scope=namespaced --set crds.create=false \
-    --set operator.airflowHost=http://airflow-a.tenant-a:8080
+    --set operator.airflowHost=http://airflow-a.tenant-a:8080 \
+    --set operator.basicAuthSecret.enabled=true
 
 helm upgrade --install airflow-tenant-b oci://ghcr.io/drfaust92/charts/airflow-k8s-operator \
     --namespace tenant-b --create-namespace \
     --set scope=namespaced --set crds.create=false \
-    --set operator.airflowHost=http://airflow-b.tenant-b:8080
+    --set operator.airflowHost=http://airflow-b.tenant-b:8080 \
+    --set operator.basicAuthSecret.enabled=true
 ```
 
 A `Variable`/`Connection`/`Pool`/`Dag` created in `tenant-a` is reconciled only by
@@ -281,18 +320,28 @@ that namespace's operator, against Airflow A. Namespaced operators run with
 
 > **Migrating existing installs to the CRD chart:** an in-place
 > `helm upgrade` of the operator chart needs nothing — the CRDs simply move to
-> the bundled subchart under the same release. You only need to act if you want
+> the bundled subchart under the same release.
+>
+> **Coming from chart 0.11.0 or older, upgrade once with `crds.create=true` (the
+> default) before you set it to `false`.** The CRDs of those versions have no
+> `helm.sh/resource-policy: keep`, so Helm would delete them, and with them every
+> custom resource in the cluster.
+>
+> You only need to act if you want
 > a **separate** `airflow-k8s-operator-crds` release to own CRDs that were
 > previously installed by the operator release: Helm will otherwise reject it
 > with "invalid ownership metadata". Re-label them once to hand over ownership:
 >
 > ```bash
-> for crd in connections pools variables dags; do
+> for crd in connections pools variables dags airflowroles airflowusers; do
 >   kubectl annotate crd $crd.airflow.drfaust92 --overwrite \
 >     meta.helm.sh/release-name=airflow-crds meta.helm.sh/release-namespace=<ns>
 >   kubectl label crd $crd.airflow.drfaust92 --overwrite app.kubernetes.io/managed-by=Helm
 > done
 > ```
+>
+> Then set `crds.create=false` on the operator release, so that only one release
+> manages the CRDs.
 
 ### AWS (MWAA) on EKS
 
@@ -481,6 +530,13 @@ helm upgrade --install airflow-operator oci://ghcr.io/drfaust92/charts/airflow-k
   --set operator.airflowHost=... \
   --set operator.dagsUri=gs://my-composer-bucket/dags
 ```
+
+Add the settings for [authentication](#authentication) too.
+
+The operator runs as UID and GID 999, so a `file://` volume must be writable for
+it. For the DAGs volume of the official Airflow chart, which belongs to group 0,
+set `podSecurityContext.fsGroup: 0`. Another group could take away Airflow's own
+access.
 
 `spec.source` accepts exactly one of:
 

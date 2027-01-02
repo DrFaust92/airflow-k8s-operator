@@ -1,1 +1,11 @@
 {{ required "operator.airflowHost is required" .Values.operator.airflowHost }}
+{{- $auth := or .Values.operator.basicAuthSecret.enabled .Values.envFrom }}
+{{- range .Values.env }}
+{{- if has .name (list "AIRFLOW_USERNAME" "AIRFLOW_ACCESS_TOKEN" "USE_GOOGLE_AUTH" "USE_AWS_AUTH") }}{{ $auth = true }}{{ end }}
+{{- end }}
+{{- if not $auth }}
+
+WARNING: no credentials for Airflow are configured, so the operator will exit at startup.
+Set operator.basicAuthSecret.enabled, or provide credentials with env or envFrom:
+https://github.com/DrFaust92/airflow-k8s-operator#authentication
+{{- end }}

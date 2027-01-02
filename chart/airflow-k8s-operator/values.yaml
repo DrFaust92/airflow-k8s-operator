@@ -24,12 +24,16 @@ fullnameOverride: ""
 # ClusterRole RBAC) or "namespaced" (operator watches only its release namespace
 # with namespaced RBAC). Use "namespaced" for multi-tenancy: deploy one release
 # per tenant namespace, each pointing at its own Airflow (operator.airflowHost).
+# Don't combine the two: a "cluster" operator also acts on the namespaces that
+# have their own.
 scope: cluster
 
 crds:
   # -- (bool) install the CRDs with this release. CRDs are cluster-scoped and
   # shared, so for multi-tenant deploys install them once (e.g. the first
-  # release) and set this to false on additional tenant releases.
+  # release) and set this to false on additional tenant releases. A release
+  # coming from chart 0.11.0 or older must first be upgraded once with true, or
+  # Helm deletes the CRDs and every custom resource.
   create: true
 
 # This section builds out the service account more information can be found here: https://kubernetes.io/docs/concepts/security/service-accounts/
@@ -42,7 +46,7 @@ serviceAccount:
   annotations: {}
   # -- (string) service account name (optional)
   # The name of the service account to use.
-  # If not set and create is true, a name is generated using the fullname template.
+  # If not set, a name is generated using the fullname template.
   name: ""
 
 # This is for setting Kubernetes Annotations to a Pod.
@@ -150,7 +154,7 @@ affinity: {}
 # -- (map) dnsConfig for the pod
 dnsConfig: {}
 
-# -- (int) metrics port for the operator
+# -- (int) port of the operator's health endpoint (liveness probe)
 port: 8080
 
 # -- (int) metrics port for Prometheus scraping
@@ -170,10 +174,12 @@ podMonitor:
   path: ""
 
 operator:
-  # -- (string) address for the operator
+  # -- (string) URL of Airflow, e.g. http://airflow-webserver:8080 (required)
   airflowHost: ""
   # -- (string) destination for DAG uploads (spec.source): gs://bucket/prefix,
   # s3://bucket/prefix, or file:///path (e.g. a PVC added via volumes/volumeMounts).
+  # The operator's user must be able to write to that path; for the DAGs volume of
+  # the official Airflow chart, set podSecurityContext.fsGroup to 0.
   # Empty disables DAG upload; Dag resources then adopt existing DAGs only.
   dagsUri: ""
   # -- (string) path where Airflow sees the files uploaded to dagsUri (e.g.
@@ -218,7 +224,8 @@ operator:
     usernameKey: AIRFLOW_USERNAME
     # -- (string) key name for password in the secret
     passwordKey: AIRFLOW_PASSWORD
-  # -- (string) liveness probe address for the operator
+  # -- (string) liveness probe address for the operator. 0.0.0.0 is IPv4 only: if
+  # the pods' primary address is IPv6, use "http://[::]:{{ .Values.port }}/healthz".
   livenessProbeAddress: "http://0.0.0.0:{{ .Values.port }}/healthz"
   # -- (string) log format for the operator (full, json, plain)
   logFormat: "json"
