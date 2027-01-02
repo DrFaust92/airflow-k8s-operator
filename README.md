@@ -443,6 +443,29 @@ Where roles and users live depends on the Airflow version:
   against the auth manager path. Whether the FAB API accepts them depends on
   the platform's configuration.
 
+## Pausing a DAG without stopping its runs
+
+`isPaused: true` pauses a DAG right away, and its unfinished runs stop
+progressing. On Airflow 3.4 and later, add `drain: true` to let those runs finish
+first. Airflow creates no new scheduled runs meanwhile and pauses the DAG once
+they are done:
+
+```yaml
+apiVersion: airflow.drfaust92/v1beta1
+kind: Dag
+metadata:
+  name: my-dag
+spec:
+  isPaused: true
+  drain: true
+```
+
+Setting `isPaused: false` during the drain ends it.
+
+If someone drains a DAG in Airflow while its resource says `isPaused: false`, the
+operator waits for the drain to finish and then unpauses the DAG. Use the spec
+above to keep it paused.
+
 ## Uploading DAGs
 
 The Airflow REST API cannot create DAGs — they come from files in the DAGs

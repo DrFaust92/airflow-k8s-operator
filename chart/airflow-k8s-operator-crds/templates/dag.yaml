@@ -41,6 +41,9 @@ spec:
               isPaused:
                 description: Whether the DAG is paused.
                 type: boolean
+              drain:
+                description: 'With isPaused: true, let the DAG''s unfinished runs finish before it pauses, instead of pausing it right away. No new scheduled runs are created meanwhile. Has no effect with isPaused: false. Requires Airflow 3.4 or later.'
+                type: boolean
               deleteDag:
                 description: Delete the DAG's metadata and run history from Airflow when this resource is deleted. By default the DAG is left untouched and only stops being managed. The DAG reappears on the next parse if its file still exists.
                 type: boolean

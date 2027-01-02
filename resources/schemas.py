@@ -244,6 +244,15 @@ class DagSpec(BaseModel):
         ),
     )
     is_paused: bool = Field(alias="isPaused", description="Whether the DAG is paused.")
+    drain: bool = Field(
+        default=False,
+        description=(
+            "With isPaused: true, let the DAG's unfinished runs finish before it "
+            "pauses, instead of pausing it right away. No new scheduled runs are "
+            "created meanwhile. Has no effect with isPaused: false. Requires "
+            "Airflow 3.4 or later."
+        ),
+    )
     delete_dag: bool = Field(
         default=False,
         alias="deleteDag",

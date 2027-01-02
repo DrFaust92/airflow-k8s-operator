@@ -411,6 +411,114 @@ def test_reconcile_dag_other_error_raises_temporary(monkeypatch):
         )
 
 
+def _airflow_3(monkeypatch, state):
+    """Airflow 3 reporting the DAG's scheduling_state (None: before 3.4)."""
+    api = MagicMock()
+    body = {"is_paused": state == "paused"}
+    if state:
+        body["scheduling_state"] = state
+    api.get_dag.return_value = MagicMock(data=json.dumps(body).encode())
+    monkeypatch.setattr(dags, "dags_api", api)
+    monkeypatch.setattr(dags, "IS_API_V2", True)
+    return api
+
+
+def _reconcile_dag(spec, patch=None, **kwargs):
+    dags.reconcile_dag(
+        spec=spec,
+        name="d1",
+        namespace="ns",
+        logger=logger,
+        patch=patch or _patch(),
+        **kwargs,
+    )
+
+
+def test_drain_lets_runs_finish_before_pausing(monkeypatch):
+    api = _airflow_3(monkeypatch, "active")
+
+    _reconcile_dag({"isPaused": True, "drain": True})
+
+    kwargs = api.patch_dag.call_args.kwargs
+    assert kwargs["update_mask"] == ["scheduling_state"]
+    assert kwargs["dag"].to_dict() == {"scheduling_state": "draining"}
+
+
+@pytest.mark.parametrize("state", ["draining", "paused"])
+def test_drain_is_requested_once(monkeypatch, state):
+    # Draining a paused DAG would start its held runs again.
+    api = _airflow_3(monkeypatch, state)
+    patch = _patch()
+
+    _reconcile_dag({"isPaused": True, "drain": True}, patch)
+
+    api.patch_dag.assert_not_called()
+    assert patch.status["phase"] == "Synced"
+
+
+@pytest.mark.parametrize("v2", [True, False])
+def test_drain_before_airflow_3_4_is_permanent(monkeypatch, v2):
+    # Pausing right away instead would stop the runs drain is meant to protect.
+    api = _airflow_3(monkeypatch, None)
+    monkeypatch.setattr(dags, "IS_API_V2", v2)
+    patch = _patch()
+
+    with pytest.raises(kopf.PermanentError):
+        _reconcile_dag({"isPaused": True, "drain": True}, patch)
+
+    api.patch_dag.assert_not_called()
+    assert "Airflow 3.4" in patch.status["message"]
+
+
+def test_periodic_reconcile_leaves_a_draining_dag_alone(monkeypatch):
+    api = _airflow_3(monkeypatch, "draining")
+
+    _reconcile_dag({"isPaused": False})
+
+    api.patch_dag.assert_not_called()
+
+
+def test_unrelated_update_leaves_a_draining_dag_alone(monkeypatch):
+    api = _airflow_3(monkeypatch, "draining")
+
+    _reconcile_dag(
+        {"isPaused": False, "deleteDag": True},
+        old={"spec": {"isPaused": False}},
+        new={"spec": {"isPaused": False, "deleteDag": True}},
+    )
+
+    api.patch_dag.assert_not_called()
+
+
+def test_unpausing_in_the_spec_ends_a_drain(monkeypatch):
+    api = _airflow_3(monkeypatch, "draining")
+
+    _reconcile_dag(
+        {"isPaused": False, "drain": True},
+        old={"spec": {"isPaused": True, "drain": True}},
+        new={"spec": {"isPaused": False, "drain": True}},
+    )
+
+    assert api.patch_dag.call_args.kwargs["dag"].to_dict() == {"is_paused": False}
+
+
+def test_pausing_without_drain_ends_a_drain(monkeypatch):
+    api = _airflow_3(monkeypatch, "draining")
+
+    _reconcile_dag({"isPaused": True})
+
+    assert api.patch_dag.call_args.kwargs["dag"].to_dict() == {"is_paused": True}
+
+
+@pytest.mark.parametrize("state", ["active", "paused", None])
+def test_unpaused_dag_is_still_reconciled(monkeypatch, state):
+    api = _airflow_3(monkeypatch, state)
+
+    _reconcile_dag({"isPaused": False})
+
+    assert api.patch_dag.call_args.kwargs["dag"].to_dict() == {"is_paused": False}
+
+
 def test_delete_dag_leaves_airflow_untouched_by_default(monkeypatch):
     api = MagicMock()
     monkeypatch.setattr(dags, "dags_api", api)
