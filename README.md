@@ -21,7 +21,7 @@ This Kubernetes operator provides a way to manage Airflow resources within a Kub
 
 Currently supports the following Airflow versions:
 
-- Airflow 2.0+ (using the Airflow v1 REST API) - tested on Airflow 2.10.0
+- Airflow 2.0+ (using the Airflow v1 REST API) - tested on Airflow 2.11.2
 - Airflow 3.0+ (using the Airflow v2 REST API) - tested on Airflow 3.2.2
 
 ## Authentication
@@ -168,6 +168,8 @@ kind create cluster
 ```bash
 helm repo add apache-airflow https://airflow.apache.org && helm repo update
 helm upgrade --install airflow apache-airflow/airflow --version 1.16.0 \
+            --set airflowVersion=2.11.2 \
+            --set defaultAirflowTag=2.11.2 \
             --set postgresql.image.repository=bitnamilegacy/postgresql \
             --set postgresql.image.tag=16.1.0-debian-11-r15 \
             --set executor=KubernetesExecutor \
@@ -179,8 +181,8 @@ helm upgrade --install airflow apache-airflow/airflow --version 1.16.0 \
             --set createUserJob.applyCustomEnv=false \
             --set migrateDatabaseJob.useHelmHooks=false \
             --set migrateDatabaseJob.applyCustomEnv=false \
-            --set webserver.resources.requests.memory=1Gi \
-            --set webserver.resources.limits.memory=1Gi \
+            --set webserver.resources.requests.memory=2Gi \
+            --set webserver.resources.limits.memory=2Gi \
             --set config.api.auth_backend=airflow.api.auth.backend.basic_auth \
             --timeout 3m \
             --wait
