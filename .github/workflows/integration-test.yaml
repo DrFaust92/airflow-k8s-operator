@@ -155,9 +155,15 @@ jobs:
             sudo apt-get update && sudo apt-get install -y jq
           fi
 
-          resp=$(curl -s -X POST "${AIRFLOW_HOST}/auth/token" -H 'Content-Type: application/json' -d '{"username": "admin", "password": "admin"}')
-          # extract token - try common fields
-          token=$(echo "$resp" | jq -r '.access_token // .token // .access // empty')
+          # helm --wait doesn't wait for the job that creates the admin user, so
+          # the first logins can be rejected.
+          for _ in $(seq 30); do
+            resp=$(curl -s -X POST "${AIRFLOW_HOST}/auth/token" -H 'Content-Type: application/json' -d '{"username": "admin", "password": "admin"}' || true)
+            # extract token - try common fields
+            token=$(echo "$resp" | jq -r '.access_token // .token // .access // empty' || true)
+            [ -n "$token" ] && break
+            sleep 5
+          done
           if [ -z "$token" ] || [ "$token" = "null" ]; then
             echo "Failed to obtain token from response: $resp"
             exit 1
